@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and pinned Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat code/vouch/lean-toolchain)"
+
+      - name: Build Vouch, check axiom gates, and reject any sorry
+        working-directory: code/vouch
+        run: |
+          set -euo pipefail
+          lake build 2>&1 | tee /tmp/vouch-build.log
+          if grep -E "declaration uses ['\`]sorry['\`]" /tmp/vouch-build.log; then
+            echo "Build emitted a sorry warning"
+            exit 1
+          fi
+
+      - name: Run pretty tests and verify SPEC.md is current
+        working-directory: code/vouch
+        run: |
+          set -euo pipefail
+          ./.lake/build/bin/vouch-test
+          ./.lake/build/bin/vouch-test --spec > /tmp/SPEC.generated.md
+          diff -u SPEC.md /tmp/SPEC.generated.md
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run snippet-verifier negative control, verify snippets, and build web-book
+        run: |
+          set -euo pipefail
+          node scripts/test-build.mjs
+          node scripts/build.mjs --check
+          node scripts/build.mjs

@@ -1,0 +1,9 @@
+name = "vouch"
+defaultTargets = ["Vouch", "vouch-test"]
+
+[[lean_lib]]
+name = "Vouch"
+
+[[lean_exe]]
+name = "vouch-test"
+root = "Vouch.Test"

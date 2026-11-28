@@ -1,0 +1,19 @@
+{
+  "title": "Growing Verified Systems, Guided by Proofs",
+  "subtitle": "Journeys, Invariants, Unikernels, and Truthful CI in the Age of AI",
+  "project": "Vouch",
+  "chapters": [
+    {
+      "id": "outline",
+      "title": "Outline",
+      "file": "OUTLINE.md",
+      "slug": "outline"
+    },
+    {
+      "id": "01",
+      "title": "Chapter 1: When Code Became Free",
+      "file": "chapters/01-when-code-became-free.md",
+      "slug": "01-when-code-became-free"
+    }
+  ]
+}
