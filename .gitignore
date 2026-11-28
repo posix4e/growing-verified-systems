@@ -1,0 +1,6 @@
+dist/
+code/**/.lake/
+.DS_Store
+*.olean
+*.ilean
+*.c.hash
