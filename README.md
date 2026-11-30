@@ -6,7 +6,7 @@ In 2009, *Growing Object-Oriented Software, Guided by Tests* (GOOS) taught a gen
 
 That book assumed typing code was expensive. In the age of AI coding agents, generating code is almost free—while **specifying what must never break, catching plausible lies, and minimizing what you have to trust** have become the whole job. Practices that once looked like NASA cosplay—machine-checked formal proofs, visual QA teams on every commit, independent zero-shared-code reference implementations, continuous fuzzing, and bare-metal unikernels without Linux—are now practical for a single engineer or a small team.
 
-This repository holds both the manuscript and the compiling, proof-gated companion codebase (**Vouch**, a policy-enforced co-signing vault that starts as an iOS app on LeanNative and shrinks its server into a `silo-os` unikernel with proved constant-time cryptography and remote attestation).
+This repository holds both the manuscript and the compiling, proof-gated companion codebase (**Vouch**, a policy-enforced co-signing vault that starts as an iOS app on LeanNative and shrinks its server into a `silo-os` unikernel with constant-time cryptography proved equal to its specification, and remote attestation).
 
 ## Repository Layout
 

@@ -73,7 +73,7 @@ Beautiful tests also carry twice the weight they used to. GOOS spent chapters sh
 
 Better yet, Journey QA can generate your product website straight from those same verified screenshots and recordings (the way [Winnow](https://github.com/winnowwallet/winnow-lean) drives [winnowwallet.com](https://winnowwallet.com)). Because the public guides and walkthroughs come out of CI on every change, you can use the documentation itself to architect your code, knowing the website and the shipping app can't drift apart.
 
-That also gives you a clean split for how the whole system is verified: all functional requirements can be captured through journeys, living specs, and generated documentation, while non-functional requirements like safety invariants, spending bounds, memory limits, capability restrictions, and side-channel freedom can be proved using formal proofs.
+That also gives you a clean split for how the whole system is verified. What can be shown by example (user flows, what appears on screen, error messages, recovery from faults) is captured through journeys, living specs, and generated documentation. What has to hold for every input (safety invariants, spending bounds, memory limits) is proved. And what is a fact about one build (which capabilities it links, whether its compiled signer branches on a key) is checked on the artifact, by a gate with a negative control. Side channels belong to that last group: a proof can say that constant-time code computes the right answer, and only the compiled binary can say whether it kept the secret out of its timing.
 
 ---
 
@@ -89,11 +89,11 @@ First, the model drifts away from the code. As soon as an engineer or an AI agen
 
 Second, bounded state-space search stops right where real bugs begin. Model checkers exhaust finite configurations until state explosion forces them to stop, and they sit high above the implementation details (byte-level parsers, integer widths, array indexing, serialization edge cases) where actual outages and security vulnerabilities happen.
 
-Third, even classic theorem provers like [Coq](https://rocq-prover.org/), [Isabelle](https://isabelle.in.tum.de/), or earlier versions of Lean mostly stayed inside that separate-world trap. Either you proved things about a mathematical model and extracted awkward OCaml or Haskell onto a heavy garbage-collected runtime, or you spent years after the fact trying to verify existing C code line by line, the way projects like [seL4](https://sel4.systems/) had to.
+Third, even classic theorem provers like [Coq](https://rocq-prover.org/), [Isabelle](https://isabelle.in.tum.de/), or earlier versions of Lean mostly stayed inside that separate-world trap. Either you proved things about a mathematical model and extracted awkward OCaml or Haskell onto a heavy garbage-collected runtime, or you verified C against a separate specification, the way [seL4](https://sel4.systems/) did: its C was written to be verified, from a Haskell prototype, and the proof was still most of the work.
 
 Lean 4 is remarkably different because it refuses to split the specification language from the systems language.
 
-In Lean 4, the code that compiles into your binary and the code the proof kernel checks are the exact same definitions. There is no sidecar model to drift. The `step` function, wire parser, UI `update`, or elliptic-curve arithmetic you ship is the literal term inside your theorems. If an engineer or an AI agent flips a comparison operator or drops a bounds check in production code, the proof fails to compile on the spot.
+In Lean 4, the code that compiles into your binary and the code the proof kernel checks are the exact same definitions. There is no sidecar model to drift. The `step` function, wire parser, UI `update`, or elliptic-curve arithmetic you ship is the literal term inside your theorems. If an engineer or an AI agent flips a comparison operator or drops a bounds check in production code, the proof fails to compile on the spot. That closes the gap between the specification and the source. It does not close the gap between the source and the binary: Lean's compiler, its runtime, and a C compiler still sit in between, none of them verified, which is why the inner loop also tests what was compiled.
 
 Just as important for systems work, Lean 4 compiles straight to plain C with deterministic reference counting and in-place memory reuse when values have a single owner, rather than dragging along a stop-the-world garbage collector or a heavy virtual machine. That single design choice is why the exact same Lean 4 codebase can link into a native iOS app behind a thin Objective-C UIKit shell ([`LeanNative`](https://github.com/LeanNative/leannative)) and boot on bare metal inside a hardware enclave with no Linux and no libc ([`silo-os`](https://github.com/posix4e/silo-os)), where we can even replace most of the C runtime with a small language written inside Lean itself (`Mini/`).
 
@@ -103,7 +103,7 @@ With that foundation in place, two other pieces lock together.
 
 AI is very good at Lean. Writing formal proofs by hand used to be slow enough that only specialists attempted it. Modern coding models write Lean 4 and close proofs surprisingly well, and Lean's small trusted kernel flips how you supervise an agent. In Python or C, an agent can hand you plausible-looking code that hides a bug until production. In Lean, the type checker and proof kernel reject anything incomplete and hand back exact diagnostics until every step holds.
 
-Cryptographic libraries and high-assurance operating systems often already have to prove safety properties formally, which used to mean specialist research teams spending years on them. What changes here is that a mere mortal can now build these hard-to-write libraries and small operating systems directly in Lean 4, proving that a branchless curve implementation matches the textbook math or that a packet parser, connection table, or memory allocator stays within bounds across *all* inputs, and re-verifying those proofs on every single build.
+The most careful cryptographic libraries and high-assurance operating systems already prove parts of themselves correct, which has meant specialist research teams spending years on them. What changes here is that a mere mortal can now build these hard-to-write libraries and small operating systems directly in Lean 4, proving that a branchless curve implementation matches the textbook math or that a packet parser, connection table, or memory allocator stays within bounds across *all* inputs, and re-verifying those proofs on every single build.
 
 ---
 
@@ -124,22 +124,24 @@ We grow Vouch in two deliberate stages so you can see both halves of modern veri
 Stage 1 (Part II: End-to-End iOS App)
   [ iOS App (LeanNative / UIKit shell) ] ──HTTP/wire──> [ Hosted Policy Server (HMAC-SHA256 stub) ]
 
-Stage 2 (Parts III–V: Unikernel & Side-Channel Proofs)
+Stage 2 (Parts III–V: Unikernel & Side-Channel Checks)
   [ iOS App + Attestation Verifier ] ──vsock──> [ Untrusted Host ] ──> [ silo-os Enclave Unikernel ]
                                                                            (No Linux, no libc,
-                                                                            proved constant-time Ed25519)
+                                                                            constant-time Ed25519
+                                                                            proved equal to its spec)
 ```
 
 In Part II, we keep the server boring on purpose: a small hosted Lean process signing approvals with an HMAC-SHA256 stub. That lets us move quickly through the entire iOS app end to end: Elm-style `Model`, `Msg`, `update`, and `view`, declarative capability manifests (`check-no-swift`, `check-frameworks`), UI session invariants, typed journeys with visual Journey QA that also builds Vouch's product website, pretty living specs, source-level Cognitive CRAP, and zero-shared-code differential fuzzing.
 
-In Parts III through V, we take that exact co-signer and delete the operating system underneath it. We port Vouch's core untouched onto `silo-os`, leaving behind Linux, glibc, the HTTP stack, and third-party packages for a pure `ByteArray -> ByteArray` enclave service. We test its virtio and vsock drivers against adversarial devices that lie, upgrade the stub signer to constant-time Ed25519 proved equal to a clean-room mathematical spec, check for secret-dependent timing leaks statically and under Valgrind with an intentional `leak` negative control, verify enclave attestation right inside the iOS app, and tie the whole system together in CI with QEMU enclave emulation and sharded simulator evidence.
+In Parts III through V, we take that exact co-signer and delete the operating system underneath it. We port Vouch's core untouched onto `silo-os`, leaving behind Linux, glibc, the HTTP stack, and third-party packages for a pure `ByteArray -> ByteArray` enclave service. We test its virtio and vsock drivers against adversarial devices that lie, upgrade the stub signer to constant-time Ed25519 proved equal to a clean-room mathematical spec, check the runtime's secret-handling functions statically for anything a secret could decide, run the compiled signer under Valgrind with an intentional `leak` as a negative control, verify enclave attestation right inside the iOS app, and tie the whole system together in CI with QEMU enclave emulation and sharded simulator evidence.
 
 That design also illustrates our verification split cleanly:
 
 | Category in Vouch | What It Covers | How We Verify It |
 |---|---|---|
-| **Functional requirements** | Creating a vault, setting limits, Face ID approval flows, balance and history screens, clear refusal messages, window resets, fault handling (cancelled biometrics, Keychain errors, dropped network, bad attestation) | Typed journeys (`--wire` + simulator), fault journeys, `SPEC.md` tests, visual Journey QA + generated product site |
-| **Non-functional requirements** | `Ledger.inv` preserved over all request sequences, UI coherence (`advertises_iff`), zero per-app Swift, minimal linked frameworks, bounded enclave drivers, constant-time Ed25519 equivalence and leak freedom, release-mode isolation | Lean proofs + `#assert_axioms`, `check-core`, `check-frameworks`, `DriverTest`, `Mini/Constant`, Valgrind `CtCheck` + `leak`, `test-mode-check` |
+| **Shown by example** | Creating a vault, setting limits, Face ID approval flows, balance and history screens, clear refusal messages, window resets, fault handling (cancelled biometrics, Keychain errors, dropped network, bad attestation) | Typed journeys (`--wire` + simulator), fault journeys, `SPEC.md` tests, visual Journey QA + generated product site |
+| **Proved for every input** | `Ledger.inv` preserved over all request sequences, UI coherence (`advertises_iff`), bounded enclave drivers, constant-time Ed25519 equal to its specification | Lean proofs + `#assert_axioms`; the drivers are also run against lying devices (`DriverTest`) |
+| **Checked on the build** | Zero per-app Swift, minimal linked frameworks, a core that imports nothing it shouldn't, no secret deciding a branch or an address in the runtime's secret-handling functions or in the compiled signer, release-mode isolation | `check-core`, `check-frameworks`, `Mini/Constant`, Valgrind `CtCheck` + `leak`, `test-mode-check` |
 
 If you've never written Lean 4 before, that's fine. We'll introduce only the parts of Lean that Vouch needs as we go, and Appendix A covers the basics in fifteen minutes.
 
@@ -281,7 +283,7 @@ We build Vouch from the outside in, then shrink its trusted layers down to bare 
 - **Part I (Chapters 1–3)** lays out the economic shift, the Three Loops, and why shrinking your trusted computing base comes before adding features.
 - **Part II (Chapters 4–9)** builds the **Vouch** iOS app end to end on `LeanNative`: walking skeleton, typed Elm views and capability manifests, app invariants, typed journeys with Journey QA, living specs, source-level Cognitive CRAP, and zero-shared-code differential fuzzing.
 - **Part III (Chapters 10–13)** deletes the operating system under the co-signer: porting Vouch onto `silo-os`, testing drivers against lying devices, verifying remote attestation from the phone, and seeing how the same architecture extends to bare-metal signers and multi-cloud physical-location anchors ([Proof of Geography](https://github.com/jperla/proof-of-geography)).
-- **Part IV (Chapters 14–15)** upgrades our HMAC stub to proved constant-time Ed25519, stacking equivalence proofs, static secret-taint analysis, and Valgrind binary checks with an intentional leak negative control.
+- **Part IV (Chapters 14–15)** upgrades our HMAC stub to constant-time Ed25519 proved equal to its specification, then checks what a proof of equality cannot: a static secret-taint check on the runtime's secret-handling functions, and a Valgrind run of the compiled signer with an intentional leak as its negative control.
 - **Part V (Chapters 16–19)** covers truthful CI, fast sharded pipelines, self-hosted macOS and QEMU enclave runners, and working effectively with AI agents inside the harness.
 
 Don't read this book passively. Open `code/vouch/`, run `lake build`, try putting a `sorry` into `Proofs.lean` or flipping an inequality in `step`, and watch the gate stop you. Better yet, read it with your team in a book club the same way we used to read GOOS. Work through Vouch together, argue over the invariants and threat models, watch who reaches for tighter proofs and cleaner tests, and build a team that can trust what it ships.
@@ -303,6 +305,6 @@ Don't read this book passively. Open `code/vouch/`, run `lake build`, try puttin
 - Steve Freeman and Nat Pryce, [*Growing Object-Oriented Software, Guided by Tests*](http://www.growing-object-oriented-software.com/) (Addison-Wesley, 2009).
 - Chris Newcombe, Tim Rath, Fan Zhang, Bogdan Munteanu, Marc Brooker, and Michael Deardeuff, ["How Amazon Web Services Uses Formal Methods"](https://cacm.acm.org/research/how-amazon-web-services-uses-formal-methods/), *Communications of the ACM* (2015).
 - Paul Kocher et al., ["Spectre Attacks: Exploiting Speculative Execution"](https://spectreattack.com/spectre.pdf) (2018).
-- Daniel Genkin, Itamar Pipman, and Eran Tromer, ["Get Your Hands Off My Laptop: Physical Side-Channel Key-Extraction Attacks on PCs"](https://eprint.iacr.org/2014/626) (2014), and ["Stealing Keys from PCs using a Radio: Cheap Electromagnetic Attacks on Windowed Exponentiation"](https://eprint.iacr.org/2015/170) (2015).
+- Daniel Genkin, Itamar Pipman, and Eran Tromer, ["Get Your Hands Off My Laptop: Physical Side-Channel Key-Extraction Attacks on PCs"](https://eprint.iacr.org/2014/626) (2014), and Daniel Genkin, Lev Pachmanov, Itamar Pipman, and Eran Tromer, ["Stealing Keys from PCs using a Radio: Cheap Electromagnetic Attacks on Windowed Exponentiation"](https://eprint.iacr.org/2015/170) (2015).
 - Mordechai Guri, Yosef Solewicz, Andrey Daidakulov, and Yuval Elovici, ["Fansmitter: Acoustic Data Exfiltration from (Speakerless) Air-Gapped Computers"](https://arxiv.org/abs/1606.05915) (2016).
 - Tools and projects cited: [Lean 4](https://lean-lang.org/) ([source](https://github.com/leanprover/lean4)), [TLA+](https://lamport.azurewebsites.net/tla/tla.html), [Alloy](https://alloytools.org/), [SPIN](https://spinroot.com/), [Rocq (Coq)](https://rocq-prover.org/), [Isabelle](https://isabelle.in.tum.de/), [seL4](https://sel4.systems/), [Valgrind](https://valgrind.org/), and [OWASP](https://owasp.org/).

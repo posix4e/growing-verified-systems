@@ -1,7 +1,7 @@
 # Book Outline: *Growing Verified Systems, Guided by Proofs*
 
 **Subtitle:** *Journeys, Invariants, Unikernels, and Truthful CI in the Age of AI*
-**Worked-Example System:** **Vouch** — a policy-enforced co-signing vault that starts as a LeanNative iOS app talking to a hosted policy server, then shrinks that server into a `silo-os` unikernel with proved constant-time Ed25519 signing, static taint checking, Valgrind verification, remote attestation, and truthful CI.
+**Worked-Example System:** **Vouch** — a policy-enforced co-signing vault that starts as a LeanNative iOS app talking to a hosted policy server, then shrinks that server into a `silo-os` unikernel with constant-time Ed25519 signing proved equal to its specification, a static taint check on the runtime's secret-handling functions, a Valgrind check of the compiled signer, remote attestation, and truthful CI.
 
 ---
 
@@ -54,7 +54,7 @@
 - **Core Idea:** Write end-to-end user journeys in Lean using the exact control IDs referenced by `view` (`Html.identified`), execute them both headless (`--wire`) and on a real iOS Simulator (`LNDriver`), test deliberate failures (`Faults.lean`, `failNext`), and run **Journey QA**—where multimodal AI inspects every screenshot and video against the journey's claims on every commit and generates the product website directly from verified media.
 - **What We Build / Prove in Vouch:** Implement Vouch's core journeys (`createVaultAndApprove`, `windowResetAndLifetimeCap`, `faceIdCancelled`, `cosignerNetworkFault`) producing `evidence.json`, screenshots, stitched walkthrough video, and generated product docs, plus a Journey QA check verifying visual state matches step assertions.
 - **Gates & Verification Added:** Compile-time UI ID binding, headless + simulator journey parity, fault-injection coverage tracking, and Journey QA visual audit.
-- **Key Takeaways:** Functional requirements live in journeys and generated documentation (letting you architect code from your docs), while non-functional requirements are carried by formal proofs; visual Journey QA closes the gap between state assertions and what appears on glass.
+- **Key Takeaways:** What can be shown by example lives in journeys and generated documentation (letting you architect code from your docs), while what has to hold for every input is carried by formal proofs; visual Journey QA closes the gap between state assertions and what appears on glass.
 
 ### Chapter 8: Pretty Tests, Coverage, and CRAP
 - **Core Idea:** Tests should read like a clear specification (`SPEC.md` generated directly from real, unmocked test runs), and coverage should measure *actual source-level branches*, not C-codegen noise—paired with McCabe CRAP, Cognitive CRAP, and AST-guided mutation testing to surface complex, under-tested code.
@@ -82,7 +82,7 @@
 - **Core Idea:** Hardware and hypervisors can lie. Write virtio-mmio, vsock, and attestation drivers in Lean, test them in hosted memory against adversarial devices that corrupt rings, forge lengths, or stall, and differential-fuzz the `Mini/` runtime interpreter against its printed and compiled C.
 - **What We Build / Prove in Vouch:** Add `DriverTest`-style adversarial host tests for Vouch's vsock framing and NSM requests, plus bounded-connection proofs and `Mini/` allocator/number proofs + differential fuzzer (`fuzz-alloc`).
 - **Gates & Verification Added:** Lying-device driver suite, `Mini/` interpreter vs compiled C fuzzer, and QEMU boot + memory-protection tests (`check-protection`).
-- **Key Takeaways:** Differential fuzzing `Mini/`'s formal interpreter against compiled C binds your C compiler to your Lean proofs.
+- **Key Takeaways:** Differential fuzzing `Mini/`'s formal interpreter against compiled C tests your C compiler against your Lean proofs on every input the fuzzer reaches. It is evidence about the compiler, not a proof.
 
 ### Chapter 12: Remote Attestation and Measuring What Ships
 - **Core Idea:** An enclave is only trustworthy if the client verifies *what exact code* is running inside it. Build reproducible `.bzImage` / `.eif` / TDX images whose pinned dependencies and boot command line enter the cryptographic measurements (PCRs), and verify the attestation document inside Vouch's iOS app before trusting the co-signer.
@@ -106,14 +106,14 @@
 - **Gates & Verification Added:** Spec-vs-CT differential fuzzer + equivalence proof gate + signature self-check before a signature leaves the signer.
 - **Key Takeaways:** Proving constant-time code equal to a textbook spec gives you confidence in both correctness and simplicity without maintaining two production paths.
 
-### Chapter 15: Three Layers of Constant-Time Proof
-- **Core Idea:** Timing side channels survive careless abstractions and optimizing compilers. Defend against them in three stacked layers:
-  1. **Functional Equivalence:** Prove CT matches Spec.
-  2. **Static Secret-Taint Analysis:** Check the IR/AST (`Mini/Constant.lean` pattern) *before* printing C, rejecting secret-dependent branches, loop bounds, memory addresses, array indices, divisions, and opaque calls, plus enabling CPU Data-Independent Timing (DIT).
-  3. **Compiled Binary Verification + Negative Control:** Run the minimal-runtime binary under Valgrind (`CtCheck`) marking keys/nonces undefined—and run a mandatory `leak` subcommand that *must* fail to prove Valgrind is actually watching.
-- **What We Build / Prove in Vouch:** Run static taint checks on Vouch's signing primitives, build `ct-check-min`, run Valgrind across N randomized keys/nonces, and verify the `leak` negative control fails with exit code 9.
+### Chapter 15: Three Layers Against Timing Leaks
+- **Core Idea:** Timing side channels survive careless abstractions and optimizing compilers, and whether a secret shows in the timing is a property of compiled code on a particular chip. Nothing here proves it. Three layers each cover something the others cannot:
+  1. **Functional Equivalence (a proof):** Prove CT matches Spec for every input. This says the branchless code computes the right answer, and nothing about how long it takes.
+  2. **Static Secret-Taint Check (a check of the source, for the runtime's secret-handling functions):** The functions the minimal runtime writes in `Mini/` to compare and to choose on secrets are checked as IR (`Mini/Constant.lean`) *before* C is printed, rejecting secret-dependent branches, loop conditions, memory addresses, array indices, divisions, and any call. It covers every path, but it is a check with no soundness theorem yet, and it does not cover the curve code, which is ordinary Lean held to a discipline in the source (secrets only in machine words, never a `Nat`, choices by mask). The boot stub also turns on Intel's data-operand-independent timing mode (DOITM) where the processor offers it.
+  3. **Compiled Binary Check + Negative Control (a test of one build):** Run the minimal-runtime binary under Valgrind (`CtCheck`) marking keys/nonces undefined—and run a mandatory `leak` subcommand that *must* fail to show Valgrind is actually watching. This is evidence about one compiler and one architecture, to be repeated for each build that ships.
+- **What We Build / Prove in Vouch:** Run the static taint check on the runtime's constant-time compare and select, build `ct-check-min`, run Valgrind across N randomized keys/nonces, and verify the `leak` negative control fails with exit code 9.
 - **Gates & Verification Added:** Static taint check gate + Valgrind `ct-check-min` + negative-control `ct-check-min leak` gate in CI.
-- **Key Takeaways:** Never trust a side-channel check that has never failed on an intentional leak.
+- **Key Takeaways:** Never trust a side-channel check that has never failed on an intentional leak, and never call a check of one binary a proof.
 
 ---
 
