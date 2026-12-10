@@ -304,7 +304,7 @@ theorem approvals_safe (lim : Limits) (reqs : List Request) :
 
 One crucial operational detail remains: an unsupervised coding agent (or a developer in a hurry) has two ways to cheat a Lean proof while `lake build` still exits zero. The obvious cheat is `sorry` or a custom `axiom`, which slips `sorryAx` or an unproved assumption into the theorem's dependencies. The subtler cheat is writing a completely pure, proved `def step` and attaching `@[implemented_by approveEverything]`, `@[extern]`, or `unsafe`—so Lean's kernel proves theorems about the clean definition while Lean's C code generator emits the unverified replacement into the binary!
 
-To slam both escape hatches shut, `Gate.lean` runs `#assert_axioms` on our public theorems and `#assert_all_axioms` across every constant in the namespace—definitions and theorems alike—failing compilation if anything depends on an extra axiom or swaps its compiled implementation via `implemented_by`, `extern`, or `unsafe`:
+To slam both escape hatches shut, `Gate.lean` runs `#assert_axioms` on our public theorems and `#assert_all_axioms` across every constant in the namespace—definitions and theorems alike—and across every constant outside the Lean toolchain that any of them leads to, failing compilation if anything depends on an extra axiom or swaps its compiled implementation via `implemented_by`, `extern`, `unsafe`, or `partial`. Following what each definition leads to matters: a gate that looked only at the names in the namespace would pass a `Vouch.step` that calls a helper elsewhere carrying the `@[implemented_by]`:
 
 <!-- snippet: code/vouch/Vouch/Gate.lean#gate -->
 ```lean
@@ -315,10 +315,12 @@ To slam both escape hatches shut, `Gate.lean` runs `#assert_axioms` on our publi
 #assert_axioms VouchCore.decodeReq_encodeReq
 #assert_axioms VouchCore.decodeResp_encodeResp
 #assert_axioms VouchCore.handleReq_refused_unchanged
+#assert_axioms VouchCore.wire_approvals_safe
+#assert_axioms VouchCore.bytes_approvals_safe
 #assert_all_axioms Vouch VouchCore
 ```
 
-And because we never trust a gate without a negative control, `code/vouch/negative/check.sh` compiles four deliberate cheats—a `sorry` theorem, a `sorry` definition, a custom `axiom`, and an `@[implemented_by]` swap—and fails CI unless `#assert_all_axioms` rejects all four.
+And because we never trust a gate without a negative control, `code/vouch/negative/check.sh` compiles fifteen deliberate cheats—a `sorry` theorem, a `sorry` definition, a custom `axiom`, and `@[implemented_by]`, `@[extern]`, `unsafe`, `partial`, `opaque`, and `@[csimp]` swaps, placed both inside the namespace and on a helper one call away from it—and fails CI unless the gate rejects every one, each for the reason it was planted.
 
 Alongside the proofs, we grow Vouch outside-in through executable specifications that emit `code/vouch/SPEC.md` directly from passing runs (`--spec`). Every bullet describes an observable user and policy guarantee in plain English—from creating a vault and co-signing behind Face ID to refusing window bursts, freeing expired rolling-window budget, and failing closed when biometrics or the network drop.
 

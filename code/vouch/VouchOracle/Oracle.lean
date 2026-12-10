@@ -206,17 +206,24 @@ def oracleHandleBytes (m : OracleWireModel) (raw : ByteArray) : OracleWireModel 
             | some (wLen, p4) =>
               match takeVarNat b p4 with
               | some (cLife, p5) =>
-                if p5 == b.size then
+                if p5 != b.size then
+                  bad
+                else if m.hist.configured then
+                  -- The vault name and caps are fixed by the first well-formed configure the
+                  -- co-signer ever receives. Every later one gets the one-byte reply 23
+                  -- ("already configured") and changes nothing: not the caps, not the name,
+                  -- not the record of what has been approved.
+                  (m, ByteArray.mk #[23])
+                else
                   let caps : OracleLimits :=
                     { perSpendCap := cReq, windowCap := cWin, windowLen := wLen, lifetimeCap := cLife }
-                  let nextHist : OracleHistory :=
-                    { m.hist with configured := true, vault := vault, caps := caps, approved := [] }
-                  let nextM : OracleWireModel := { hist := nextHist, wireRecent := [] }
+                  let nextM : OracleWireModel :=
+                    { m with hist := { m.hist with configured := true, vault := vault, caps := caps } }
                   let out := #[18, 1] ++ putStr vault ++
                     putVarNat cReq ++ putVarNat cWin ++ putVarNat wLen ++ putVarNat cLife ++
-                    putLedgerSnapshot 0 [] 0
+                    putLedgerSnapshot (maxApprovedHeight m.hist.approved) m.wireRecent
+                      (sumPairs m.hist.approved)
                   (nextM, ByteArray.mk out)
-                else bad
               | none => bad
     | 4 =>
       match takeVarNat b 1 with

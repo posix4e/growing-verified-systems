@@ -178,6 +178,24 @@ def runDifferentialFuzz (seed : UInt64) (streams : Nat) (malformedTrials : Nat) 
     let (reqCount, rCnt) := rng.below 20
     rng := rCnt
     for stepIdx in [0:reqCount + 12] do
+      -- About one step in six, a client sends `configure` again mid-stream, with fresh caps
+      -- and a fresh name. Both sides must refuse it byte-for-byte and keep the first policy.
+      let (reconfigure, rMode) := rng.below 6
+      rng := rMode
+      if reconfigure == 0 then
+        let (lim2, olim2, rLim) := genLimits rng
+        rng := rLim
+        let againBytes := encodeReq (.configure s!"takeover-{stepIdx}" lim2)
+        if againBytes != oracleEncodeConfigure s!"takeover-{stepIdx}" olim2 then
+          throw s!"seed={seed} stream={streamIdx} step={stepIdx}: repeat configure wire encoding differed"
+        let (cAgain, cAgainOut) := handleBytes coreSt againBytes
+        let (oAgain, oAgainOut) := oracleHandleBytes oracleSt againBytes
+        if cAgainOut != oAgainOut then
+          throw s!"seed={seed} stream={streamIdx} step={stepIdx}: repeat configure response bytes differed"
+        coreSt := cAgain
+        oracleSt := oAgain
+        totalWireChecks := totalWireChecks + 1
+
       let (req, nextCur, rReq) := genRequest rng lim curBlock
       rng := rReq
       match checkPolicyStep lim olim ledger hist req with
@@ -205,6 +223,10 @@ def runDifferentialFuzz (seed : UInt64) (streams : Nat) (malformedTrials : Nat) 
           throw s!"seed={seed} stream={streamIdx} step={stepIdx}: encodeResp round-trip drift"
       coreSt := cNext
       oracleSt := oNext
+      -- The co-signer behind the wire must still be enforcing the stream's first policy on
+      -- the ledger the policy-level run has reached, whatever was sent in between.
+      if coreSt.limits != lim || coreSt.ledger != ledger then
+        throw s!"seed={seed} stream={streamIdx} step={stepIdx}: wire co-signer drifted from the first configured policy or its ledger"
       totalWireChecks := totalWireChecks + 1
 
     -- Periodic status/ping check at end of stream.
@@ -249,20 +271,71 @@ def runDifferentialFuzz (seed : UInt64) (streams : Nat) (malformedTrials : Nat) 
 
 end Vouch.Fuzz
 
-private def parseArgNat (args : List String) (flag : String) (defaultVal : Nat) : Nat :=
+namespace Vouch.Fuzz
+
+/-- The seed used when `--seed` is not given: the fixed regression run. -/
+def defaultSeed : UInt64 := 0x564F5543485F3236
+
+def hexDigit? (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+def parseHex? (digits : String) : Option Nat :=
+  if digits.isEmpty then none
+  else digits.toList.foldlM (fun acc c => (hexDigit? c).map (acc * 16 + ·)) 0
+
+/-- A seed is a decimal number, or hexadecimal with or without `0x` (so a commit SHA prefix
+works as it is). A string of decimal digits is always read as decimal. -/
+def parseSeed? (text : String) : Option UInt64 :=
+  let value? :=
+    if text.startsWith "0x" || text.startsWith "0X" then parseHex? (text.drop 2).toString
+    else match text.toNat? with
+      | some n => some n
+      | none => parseHex? text
+  value?.bind fun n => if n < UInt64.size then some (UInt64.ofNat n) else none
+
+def seedText (seed : UInt64) : String :=
+  let digits := String.ofList (Nat.toDigits 16 seed.toNat)
+  "0x" ++ String.ofList (List.replicate (16 - digits.length) '0') ++ digits
+
+/-- The value after `flag`, parsed; `default` when the flag is absent; an error when the flag is
+there but its value is missing or does not parse. Nothing falls back silently. -/
+def parseFlag (args : List String) (flag what : String) (parse : String → Option α) (default : α) :
+    Except String α :=
   match args.dropWhile (· != flag) with
-  | _ :: val :: _ => val.toNat?.getD defaultVal
-  | _ => defaultVal
+  | [] => .ok default
+  | [_] => .error s!"{flag} needs a value ({what})"
+  | _ :: val :: _ =>
+    match parse val with
+    | some v => .ok v
+    | none => .error s!"cannot read {flag} {val} ({what})"
+
+structure Config where
+  seed : UInt64
+  streams : Nat
+  malformed : Nat
+
+def parseConfig (args : List String) : Except String Config := do
+  let seed ← parseFlag args "--seed" "decimal, or hexadecimal up to 16 digits" parseSeed? defaultSeed
+  let streams ← parseFlag args "--streams" "a decimal count" String.toNat? 1000
+  let malformed ← parseFlag args "--malformed" "a decimal count" String.toNat? 4000
+  return { seed, streams, malformed }
+
+end Vouch.Fuzz
 
 def main (args : List String) : IO UInt32 := do
-  let seedNat := parseArgNat args "--seed" 0x564F5543485F3236
-  let streams := parseArgNat args "--streams" 1000
-  let malformed := parseArgNat args "--malformed" 4000
-  let seed := UInt64.ofNat seedNat
-  match Vouch.Fuzz.runDifferentialFuzz seed streams malformed with
+  let cfg ← match Vouch.Fuzz.parseConfig args with
+    | .ok cfg => pure cfg
+    | .error err =>
+      IO.eprintln s!"vouch-fuzz: {err}"
+      return 2
+  let seed := Vouch.Fuzz.seedText cfg.seed
+  match Vouch.Fuzz.runDifferentialFuzz cfg.seed cfg.streams cfg.malformed with
   | .ok (policySteps, wireChecks) =>
-    IO.println s!"vouch-fuzz: PASS ({streams} streams, {policySteps} differential policy steps, {wireChecks} wire & malformed-byte checks; 0 discrepancies vs VouchOracle)"
+    IO.println s!"vouch-fuzz: PASS (seed {seed}, {cfg.streams} streams, {policySteps} differential policy steps, {wireChecks} wire & malformed-byte checks; 0 discrepancies vs VouchOracle)"
     return 0
   | .error err =>
-    IO.eprintln s!"vouch-fuzz: FAIL: {err}"
+    IO.eprintln s!"vouch-fuzz: FAIL (seed {seed}; replay with: vouch-fuzz --seed {seed} --streams {cfg.streams} --malformed {cfg.malformed}): {err}"
     return 1

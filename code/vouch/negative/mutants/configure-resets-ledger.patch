@@ -1,0 +1,18 @@
+--- a/VouchCore/Wire.lean
++++ b/VouchCore/Wire.lean
+@@ -327,12 +327,9 @@
+   | .ping => (st, .pong)
+   | .status => (st, .state st.configured st.vaultName st.limits st.ledger)
+   | .configure vaultName lim =>
+-    if st.configured then
+-      (st, .alreadyConfigured)
+-    else
+-      let next : CosignerState :=
+-        { st with configured := true, vaultName := vaultName, limits := lim }
+-      (next, .state true vaultName lim st.ledger)
++    let next : CosignerState :=
++      { st with configured := true, vaultName := vaultName, limits := lim, ledger := {} }
++    (next, .state true vaultName lim {})
+   | .approve req =>
+     if !st.configured then
+       (st, .unconfigured)

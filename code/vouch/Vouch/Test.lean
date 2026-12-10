@@ -31,6 +31,15 @@ def defaultLimits : Limits :=
 def req (amount block : Nat) (recipient : String := "alice") : Request :=
   { amount, block, recipient }
 
+/-- Send wire commands to the co-signer one after another, collecting every spend it answers
+with `approved`. -/
+def sendAll (st : VouchCore.CosignerState) (cmds : List VouchCore.WireReq) :
+    VouchCore.CosignerState × List Spend :=
+  cmds.foldl (init := (st, [])) fun (st, out) cmd =>
+    match cmd, VouchCore.handleReq st cmd with
+    | .approve r, (st', .approved _ _) => (st', out ++ [{ block := r.block, amount := r.amount }])
+    | _, (st', _) => (st', out)
+
 def sections : List Section :=
   [ { title := "Approvals and ledger updates"
       intro := "Requests within every bound are approved and recorded."
@@ -100,7 +109,32 @@ def sections : List Section :=
               let l := run defaultLimits {}
                 [req 100 10, req 100 11, req 100 30, req 100 31, req 80 50]
               assertEq "lifetimeSpent before refusal" l.lifetimeSpent 480
-              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] } ]
+              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] }
+  , { title := "Co-signer wire commands"
+      intro := "The caps hold over every command a connected client can send, `configure` included."
+      rules :=
+        [ { description := "refuses a spend past the lifetime cap even after the client sends configure again"
+            check := do
+              let lim : Limits :=
+                { maxPerRequest := 100, maxPerWindow := 100, windowBlocks := 10, maxLifetime := 100 }
+              let (st, spent) := sendAll {} [.configure "vault" lim, .approve (req 100 10)]
+              assertEq "spent up to the cap" spent [{ block := 10, amount := 100 }]
+              let (_, again) := sendAll st [.configure "vault" lim, .approve (req 100 10)]
+              assertEq "spends approved after the second configure" again [] }
+        , { description := "answers a second configure with an explicit refusal and keeps the first limits and the ledger"
+            check := do
+              let (st, _) := sendAll {} [.configure "vault" defaultLimits, .approve (req 60 100)]
+              let loose : Limits :=
+                { maxPerRequest := 1000000, maxPerWindow := 1000000, windowBlocks := 1, maxLifetime := 1000000 }
+              let (st', reply) := VouchCore.handleReq st (.configure "takeover" loose)
+              assertEq "reply" reply .alreadyConfigured
+              assertEq "state" st' st
+              assertEq "limits" st'.limits defaultLimits
+              assertEq "lifetimeSpent" st'.ledger.lifetimeSpent 60 }
+        , { description := "approves nothing before the first configure"
+            check := do
+              let (_, spent) := sendAll {} [.approve (req 10 1), .status, .approve (req 10 2)]
+              assertEq "approved spends" spent [] } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0
@@ -109,7 +143,7 @@ def runAll : IO (Nat × Nat × List String) := do
   let mut lines : List String :=
     [ "# Vouch, as its tests say"
     , ""
-    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy`."
+    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy` or `VouchCore.Wire`."
     , "" ]
   for sec in sections do
     lines := lines ++ [s!"## {sec.title}", "", sec.intro, ""]

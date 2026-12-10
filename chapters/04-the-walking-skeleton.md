@@ -38,13 +38,13 @@ Each seam has an architectural promise enforced mechanically rather than by code
 
 | Seam | What It Owns | What It Must Never Touch | How the Build Enforces It |
 |---|---|---|---|
-| **`VouchCore`** | `Limits`, `Ledger`, `step`, `approvals`, `Safe`, `WireReq`/`WireResp`, `handleBytes`, round-trip proofs | `IO`, `System`, `Std.Async`, `LeanNative`, `VouchOracle`, `unsafe`, `extern`, `implemented_by` | `scripts/check-core` + `#assert_all_axioms` |
-| **`VouchCosigner`** | Ephemeral/localhost TCP socket framing (`vouch-cosigner`) | Policy branches of its own; any state transition outside `handleBytes` | 50-line wrapper exercised end-to-end by `vouch-journeys` |
+| **`VouchCore`** | `Limits`, `Ledger`, `step`, `approvals`, `Safe`, `WireReq`/`WireResp`, `handleBytes`, round-trip proofs | Any import outside `Init` and the core itself, `IO` in any form, `unsafe`, `extern`, `implemented_by`, `partial` | `scripts/check-core` + `#assert_all_axioms` |
+| **`VouchCosigner`** | Ephemeral/localhost TCP socket framing (`vouch-cosigner`) | Policy branches of its own; any state transition outside `handleBytes` | 50-line wrapper exercised end-to-end by `vouch-journeys`; `VouchCosigner/Gate.lean` runs the axiom gate over everything `main` leads to |
 | **`VouchApp`** | Elm `Model`/`Msg`/`Cmd`/`Host`, visible-English `view`, `Project.lean` manifest, `Spec.lean` proofs | Per-app Swift, undeclared Apple frameworks, unauthenticated co-sign commands | `check-no-swift`, `check-frameworks`, `VouchApp/Spec.lean` + `#assert_all_axioms` |
-| **`VouchOracle`** | Unpruned history replay (`evalFromHistory`) and independent cursor-based wire codec (`oracleHandleBytes`) | Any import or helper from `Vouch`, `VouchCore`, or `LeanNative` | `scripts/check-core` + `vouch-fuzz` |
+| **`VouchOracle`** | Unpruned history replay (`evalFromHistory`) and independent cursor-based wire codec (`oracleHandleBytes`) | Any import outside `Init` and the oracle itself | `scripts/check-core` + `vouch-fuzz` |
 | **`VouchJourneys`** | Hybrid English + Visible-English DSL stories, fault injection, `--spec` living documentation | In-memory policy mocks or synthetic `Ids.lean` hooks where visible labels belong | Real spawned `vouch-cosigner` process + `SPEC.md` CI diff + `journey-qa` |
 
-Look closely at `scripts/check-core`. Humans and coding agents alike love convenience imports: when an oracle needs LEB128 varints or a window-expiry predicate, the path of least resistance is `import VouchCore.Policy` and reusing `live` or `encodeNat`. The instant an oracle shares a helper with the engine under test, differential fuzzing goes blind to any bug inside that shared helper. So `scripts/check-core` strips comments from every `.lean` file in `VouchCore/` and `VouchOracle/` and fails the build if `VouchCore` mentions `IO`, `Std.Async`, `System`, `LeanNative`, `sorry`, `unsafe`, `@[extern]`, or `@[implemented_by]`, or if `VouchOracle` imports anything outside `VouchOracle` itself.
+Look closely at `scripts/check-core`. Humans and coding agents alike love convenience imports: when an oracle needs LEB128 varints or a window-expiry predicate, the path of least resistance is `import VouchCore.Policy` and reusing `live` or `encodeNat`. The instant an oracle shares a helper with the engine under test, differential fuzzing goes blind to any bug inside that shared helper. So `scripts/check-core` asks Lean rather than reading source text: it loads the compiled modules and walks the import graph Lean actually built. It fails if the transitive imports of `VouchCore` leave `Init` and the core itself, if any core declaration mentions `IO`, `BaseIO`, `EIO`, or anything else under `Init.System`, if anything the core declares or leads to carries a `sorry`, an extra axiom, `@[extern]`, `@[implemented_by]`, `unsafe`, or `partial`, or if the transitive imports of `VouchOracle` leave `Init` and `VouchOracle` itself. An earlier version of this script matched regular expressions against the source, and it passed a core file containing `public import Std.Internal.UV`, a second import on the same line, a `BaseIO` value, and an `@[implemented_by]` placed after a string literal that the script took for the start of a comment. Each of those is now a negative control under `negative/seam/`. Be exact about what the oracle half establishes: the oracle cannot refer to any declaration of the core. It does not establish that the oracle's logic was written independently, and no import check can.
 
 ---
 
@@ -98,7 +98,7 @@ def walkingSkeleton : Journey :=
 
 Before our seams exist, that journey fails on line one. Look at how cleanly it dictates the exact list of components we need to grow—and nothing extra:
 
-- A pure wire protocol carrying `configure` and `approve` requests to the co-signer and returning `state`, `approved` (with a `mac-...` authentication tag), or `refused` responses;
+- A pure wire protocol carrying a one-time `configure` and any number of `approve` requests to the co-signer and returning `state`, `approved` (with a `mac-...` authentication tag), or `refused` responses;
 - A thin `vouch-cosigner` server process holding `CosignerState` and answering framed TCP packets;
 - A pure-Lean `VouchApp` whose setup screen configures the vault and saves the owner handle in Keychain, whose spend screen gates network requests behind Face ID (`"auth"`), and whose budget readouts reflect the co-signer's authoritative ledger.
 
@@ -141,12 +141,13 @@ inductive WireResp where
   | refused (reason : Refusal) (ledger : Ledger)
   | unconfigured
   | badRequest (detail : String)
+  | alreadyConfigured
   deriving Repr, DecidableEq
 ```
 
-Notice `CosignerState.configured : Bool := false`. Before a vault is configured with explicit `Limits`, the co-signer refuses to sign anything (`.unconfigured`). Notice also `authTag : Nat` on `WireResp.approved`: in our Part II walking skeleton, `signApproval` computes a deterministic keyed 64-bit MAC tag binding `vaultName`, `limits`, `req`, and the post-approval ledger totals so the app displays a real server-issued approval receipt (`mac-...`). In Chapter 14, that stub upgrades cleanly to constant-time Ed25519 proved equal to its mathematical specification.
+Notice `CosignerState.configured : Bool := false`. Before a vault is configured with explicit `Limits`, the co-signer refuses to sign anything (`.unconfigured`). And it can be configured exactly once: the first `configure` fixes the vault's name and `Limits` for the life of the co-signer process, and every later one is answered `.alreadyConfigured` and changes nothing. Notice also `authTag : Nat` on `WireResp.approved`: in our Part II walking skeleton, `signApproval` computes a deterministic keyed 64-bit MAC tag binding `vaultName`, `limits`, `req`, and the post-approval ledger totals so the app displays a real server-issued approval receipt (`mac-...`). In Chapter 14, that stub upgrades cleanly to constant-time Ed25519 proved equal to its mathematical specification.
 
-Next, `encodeReq`, `decodeReq`, `encodeResp`, and `decodeResp` serialize messages using single-byte tags (`1..4` for requests, `17..22` for responses) and unsigned LEB128 varints for arbitrary-precision `Nat` fields and UTF-8 scalar lengths:
+Next, `encodeReq`, `decodeReq`, `encodeResp`, and `decodeResp` serialize messages using single-byte tags (`1..4` for requests, `17..23` for responses) and unsigned LEB128 varints for arbitrary-precision `Nat` fields and UTF-8 scalar lengths:
 
 <!-- snippet: code/vouch/VouchCore/Wire.lean#wire_codec -->
 ```lean
@@ -192,6 +193,7 @@ def encodeRespList : WireResp → List UInt8
   | .unconfigured => [21]
   | .badRequest detail =>
     22 :: encodeString detail
+  | .alreadyConfigured => [23]
 
 def encodeResp (resp : WireResp) : ByteArray :=
   ByteArray.mk (encodeRespList resp).toArray
@@ -231,6 +233,7 @@ def decodeRespList : List UInt8 → Option WireResp
     match decodeString rest with
     | some (detail, []) => some (.badRequest detail)
     | _ => none
+  | [23] => some .alreadyConfigured
   | _ => none
 
 def decodeResp (raw : ByteArray) : Option WireResp :=
@@ -243,14 +246,19 @@ Sitting directly on top of the codec is `handleBytes`, the entire functional sur
 
 <!-- snippet: code/vouch/VouchCore/Wire.lean#handle_bytes -->
 ```lean
-/-- Pure message handler on `CosignerState`. Unconfigured vaults and refused spends never alter the ledger. -/
+/-- Pure message handler on `CosignerState`. The first `configure` fixes the vault's limits for
+the life of the co-signer; every later one is refused. Unconfigured vaults, refused spends, and
+`configure` itself never alter the ledger. -/
 def handleReq (st : CosignerState) : WireReq → CosignerState × WireResp
   | .ping => (st, .pong)
   | .status => (st, .state st.configured st.vaultName st.limits st.ledger)
   | .configure vaultName lim =>
-    let next : CosignerState :=
-      { st with configured := true, vaultName := vaultName, limits := lim, ledger := {} }
-    (next, .state true vaultName lim {})
+    if st.configured then
+      (st, .alreadyConfigured)
+    else
+      let next : CosignerState :=
+        { st with configured := true, vaultName := vaultName, limits := lim }
+      (next, .state true vaultName lim st.ledger)
   | .approve req =>
     if !st.configured then
       (st, .unconfigured)
@@ -269,6 +277,42 @@ def handleBytes (st : CosignerState) (raw : ByteArray) : CosignerState × ByteAr
   | some req =>
     let (st', resp) := handleReq st req
     (st', encodeResp resp)
+```
+
+Look closely at the `.configure` branch. An earlier version of this handler accepted `configure` at any time and answered it by installing the new limits over a fresh, empty ledger. Every theorem still compiled and every journey still passed—and any client that could reach the socket could spend up to the cap, send `configure`, and spend up to the cap again, forever. `approvals_safe` was true and beside the point: it quantifies over lists of spend `Request`s, while the socket accepts `WireReq`s, and one of those erased the ledger the theorem depended on. A theorem has to quantify over what a compromised client can actually send.
+
+So `configure` works once. The first one fixes the limits; after that the co-signer answers `.alreadyConfigured`, and no command on the wire touches the ledger except an approved spend. This does not authenticate whoever sends that first `configure`: the co-signer trusts its first caller, and the walking skeleton does nothing to bind that caller to the vault's owner. What it does guarantee is that once a vault has limits, nothing arriving over the wire can loosen them.
+
+To say that as a theorem, we first write down what leaves the co-signer over a whole conversation, at both layers of the seam—decoded commands and raw frames:
+
+<!-- snippet: code/vouch/VouchCore/Wire.lean#wire_approvals -->
+```lean
+/-- The spends the co-signer answers with `approved` while handling `cmds` from `st`, oldest
+first. This is what leaves the co-signer, whatever mix of commands a client sends. -/
+def wireApprovals (st : CosignerState) : List WireReq → List Spend
+  | [] => []
+  | cmd :: rest =>
+    match cmd, handleReq st cmd with
+    | .approve req, (st', .approved _ _) => ⟨req.block, req.amount⟩ :: wireApprovals st' rest
+    | _, (st', _) => wireApprovals st' rest
+
+/-- The same, one layer further out: the spends whose reply bytes say `approved` while the
+co-signer handles the raw frames `raws` from `st`. -/
+def bytesApprovals (st : CosignerState) : List ByteArray → List Spend
+  | [] => []
+  | raw :: rest =>
+    match decodeReq raw, handleBytes st raw with
+    | some (.approve req), (st', out) =>
+      match decodeResp out with
+      | some (.approved _ _) => ⟨req.block, req.amount⟩ :: bytesApprovals st' rest
+      | _ => bytesApprovals st' rest
+    | _, (st', _) => bytesApprovals st' rest
+
+/-- The limits carried by the first `configure` in `cmds`, if there is one. -/
+def firstConfigured : List WireReq → Option Limits
+  | [] => none
+  | .configure _ lim :: _ => some lim
+  | _ :: rest => firstConfigured rest
 ```
 
 Before we put a single byte onto a TCP socket, we prove in `VouchCore/WireProofs.lean` that our wire codec never loses or mangles data and that bad inputs never corrupt state. By strong induction on `Nat` for LEB128 varints (`decodeNatAux_encodeNat`) and structural induction on characters and `Spend` lists, we prove lossless round-trips for *every* `WireReq` and `WireResp` alongside state immutability on refusals, unconfigured vaults, and malformed packets:
@@ -303,6 +347,32 @@ theorem handleBytes_malformed_unchanged (st : CosignerState) (raw : ByteArray)
     handleBytes st raw = (st, encodeResp (.badRequest "malformed wire request")) := by
   simp [handleBytes, hbad]
 ```
+
+Then comes the theorem the co-signer exists for, stated over every sequence of commands a compromised phone could send and, one layer out, over every sequence of byte frames that could arrive on the socket:
+
+<!-- snippet: code/vouch/VouchCore/WireProofs.lean#wire_safety -->
+```lean
+/-- No sequence of wire commands, `configure` included, can make a freshly started co-signer
+approve spends that break `Safe` for the limits of the first `configure` it was sent: every
+window stays within that `maxPerWindow` and the lifetime total within that `maxLifetime`.
+Before any `configure`, it approves nothing at all. -/
+theorem wire_approvals_safe (cmds : List WireReq) :
+    match firstConfigured cmds with
+    | some lim => Safe lim (wireApprovals {} cmds)
+    | none => wireApprovals {} cmds = [] :=
+  wireApprovals_safe_fresh cmds rfl rfl
+
+/-- The same guarantee over raw bytes: whatever frames arrive on the socket, well-formed or
+not, the spends whose replies say `approved` stay `Safe` for the first configured limits. -/
+theorem bytes_approvals_safe (raws : List ByteArray) :
+    match firstConfigured (raws.filterMap decodeReq) with
+    | some lim => Safe lim (bytesApprovals {} raws)
+    | none => bytesApprovals {} raws = [] := by
+  rw [bytesApprovals_eq]
+  exact wire_approvals_safe _
+```
+
+`Safe` is Chapter 1's specification, unchanged: every approved spend within the per-request cap, block heights never moving backward, every window within `maxPerWindow`, and the lifetime total within `maxLifetime`. What changed is the quantifier. `wire_approvals_safe` ranges over `List WireReq`—pings, status probes, spends, and as many `configure`s as the client cares to send—and `bytes_approvals_safe` ranges over `List ByteArray`, malformed frames included. Its negative control lives in `negative/mutants/configure-resets-ledger.patch`: `negative/check.sh` applies that patch, which restores the earlier ledger-resetting `configure`, to a copy of `Wire.lean` and fails CI unless these proofs then stop compiling.
 
 Anyone who has debugged a hand-rolled binary protocol in C or Go knows how easy it is for an encoder and decoder to disagree on a multi-byte varint boundary (`127` vs `128`), an empty string, or field ordering inside a nested struct. Here, `decodeReq_encodeReq` and `decodeResp_encodeResp` erase that entire bug class across every value representable in Lean, before the server ever binds a port.
 
@@ -764,7 +834,7 @@ theorem cosigner_cmd_requires_biometric (inputs : List (Input Host)) (k : Nat)
 
 Read `cosigner_cmd_requires_biometric` carefully. Using `LeanNative`'s `cmdSpec.trace_origin`, it proves across every reachable execution trace `inputs` and every step index `k` that if `Cmd.cosignApprove req` appears in `st.cmds`, then the triggering input *was* `Input.host .biometricSucceeded` on a configured vault whose prior state was `.awaitingBiometric req`. No sequence of taps, text edits, or host errors can ever bypass that gate.
 
-Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check across `Vouch`, `VouchCore`, and `VouchApp`—verifying all 1,214 constants in one pass:
+Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check across `Vouch`, `VouchCore`, and `VouchApp`—verifying all 1,754 constants in those namespaces and reachable from them, `LeanNative`'s included, in one pass. The one `partial` definition it accepts, by name, is the app's socket read loop, which no theorem mentions:
 
 <!-- snippet: code/vouch/VouchApp/Gate.lean#app_gate -->
 ```lean
@@ -774,7 +844,7 @@ Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check 
 #assert_axioms VouchApp.reachable_inv
 #assert_axioms VouchApp.reachable_spends_safe
 #assert_axioms VouchApp.cosigner_cmd_requires_biometric
-#assert_all_axioms Vouch VouchCore VouchApp
+#assert_all_axioms Vouch VouchCore VouchApp allowing_partial VouchApp.recvReplyFrame
 ```
 
 ---
@@ -788,7 +858,7 @@ Because **a theorem only proves that your code matches your theorem statement**.
 1. **Shared-helper blindness.** Look back at Chapter 1: `Policy.lean` defined `live`, and `Proofs.lean` defined `covers` using `live`. Suppose `live` had an off-by-one comparison (`now ≤ s.block + lim.windowBlocks` instead of `now < s.block + lim.windowBlocks`), keeping spends alive one block longer than intended. Both `step` and `Safe` would agree on that off-by-one, and `approvals_safe` would compile without a complaint!
 2. **Encoding shape and parser rejections.** `decodeReq_encodeReq` proves that `VouchCore` can decode what `VouchCore` encoded. It does *not* check whether `VouchCore`'s wire bytes match an independent reading of the wire specification—for instance, whether `recent` spends on the wire are ordered newest-first or oldest-first, or whether both parsers reject the exact same truncated varints and invalid Unicode scalar values (`0xD800..0xDFFF` surrogates or `> 0x10FFFF`) on arbitrary mutated byte arrays.
 
-When code generation is cheap, writing a second, radically simpler implementation from scratch takes minutes instead of weeks—provided the two share no code. `scripts/check-core` enforces only that `VouchOracle` has no import or name in common with `VouchCore`; today's oracle still copies parts of the core's logic (its window test mirrors `live`), so it would repeat the off-by-one above.
+When code generation is cheap, writing a second, radically simpler implementation from scratch takes minutes instead of weeks—provided the two share no code. `scripts/check-core` enforces only that `VouchOracle` imports nothing outside `Init` and itself; today's oracle still copies parts of the core's logic (its window test mirrors `live`), so it would repeat the off-by-one above.
 
 Look at `VouchOracle/Oracle.lean`. Instead of maintaining a pruned `recent` list or cached `lastBlock` and `lifetimeSpent` counters like `VouchCore.Ledger`, `VouchOracle` stores the complete unpruned chronological history of approved `(height, amount)` pairs and recomputes every cap from scratch on every request:
 
@@ -858,7 +928,7 @@ def evalFromHistory (caps : OracleLimits) (approved : List (Nat × Nat))
 
 Below `evalFromHistory`, `VouchOracle` also implements its own cursor-based `Array UInt8` wire serializer and parser (`putVarNat`, `takeVarNat`, `oracleHandleBytes`), completely independent of `VouchCore/Wire.lean`'s recursive `List UInt8` parser.
 
-Then `Vouch/Fuzz.lean` (`vouch-fuzz`) locks the two worlds together using a deterministic SplitMix64 generator (`Rng`). On every run, it generates 1,000 random vault policies and multi-window request bursts—deliberately biasing toward zero amounts, exact `maxPerRequest` boundaries, backward block jumps, and `windowBlocks == 0`—followed by 4,000 random and bit-flipped malformed wire packets, checking both policy transitions and raw response bytes step by step:
+Then `Vouch/Fuzz.lean` (`vouch-fuzz`) locks the two worlds together using a deterministic SplitMix64 generator (`Rng`). On every run, it generates 1,000 random vault policies and multi-window request bursts—deliberately biasing toward zero amounts, exact `maxPerRequest` boundaries, backward block jumps, and `windowBlocks == 0`—followed by 4,000 random and bit-flipped malformed wire packets, checking both policy transitions and raw response bytes step by step. About one step in six, the generated client also sends a fresh `configure` with different caps in the middle of the stream; both sides must refuse it with identical bytes, and the co-signer behind the wire must still hold the first limits and the ledger the policy-level run has reached:
 
 <!-- snippet: code/vouch/Vouch/Fuzz.lean#diff_fuzz -->
 ```lean
@@ -907,7 +977,7 @@ def checkPolicyStep (lim : Limits) (olim : OracleLimits) (l : Ledger)
     throw s!"decision mismatch on {repr req}: core={repr coreDec}, oracle={repr oracleDec}"
 ```
 
-Because `Rng` is seeded deterministically (`--seed` accepts another seed; CI passes none, so every CI run replays the same 21,418 steps), any discrepancy between `VouchCore` and `VouchOracle` prints the exact seed, stream index, and step index so you can replay it in under a second. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
+`Rng` is seeded deterministically, and CI runs the fuzzer twice: once with the built-in seed, as a fixed regression run, and once with `--seed` set to the first 16 hex digits of the commit SHA, so each commit explores different streams. Every run prints its seed, and any discrepancy between `VouchCore` and `VouchOracle` prints the seed, the command that replays it, the stream index, and the step index, so you can reproduce it in under a second. A seed that cannot be parsed is an error rather than a silent fallback to the default, and `scripts/check-fuzz-seed` checks on the built binary that different seeds give different runs. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
 
 ---
 
@@ -921,16 +991,18 @@ lake build
 ./negative/check.sh
 ./scripts/check-core
 ./.lake/build/bin/vouch-test
+./scripts/check-fuzz-seed
 ./.lake/build/bin/vouch-fuzz
+./.lake/build/bin/vouch-fuzz --seed "0x$(git rev-parse HEAD | cut -c1-16)"
 LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire --spec-out SPEC.md
 ```
 
 In a handful of seconds on a laptop—before booting an iOS Simulator, and before writing a single feature beyond our minimal co-signing slice—look at what that sequence proves and checks:
 
-- `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
-- `./negative/check.sh` compiles four intentional cheats (`SorryTheorem`, `SorryDef`, `ExtraAxiom`, `ImplementedBy`) and confirms the axiom gate rejects every one of them.
-- `./scripts/check-core` verifies that `VouchCore` has zero UI, socket, or `IO` imports (ready for `silo-os` in Part III) and that `VouchOracle` has no import or name in common with `VouchCore`.
-- `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies.
+- `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `wire_approvals_safe`, `bytes_approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
+- `./negative/check.sh` compiles nineteen intentional cheats (`sorry`, an extra axiom, and `implemented_by`, `extern`, `unsafe`, `partial`, `opaque`, `csimp`, `@[init]` and `_unsafe_rec` swaps, inside the gated namespace and one call away from it, including ones aimed at an executable's `main` and at the `allowing_partial` list) and confirms the axiom gate rejects every one of them for the planted reason; hands `check-core` fourteen modules it must refuse; then plants a ledger-resetting `configure` in a copy of the wire handler and confirms the wire safety proofs reject it.
+- `./scripts/check-core` verifies, from the import graph Lean built, that `VouchCore` imports nothing outside `Init` and itself and mentions no `IO` (ready for `silo-os` in Part III), and that `VouchOracle` imports nothing outside `Init` and itself.
+- `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies, once from the fixed seed and once from a seed taken from the commit.
 - `vouch-journeys --spec` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` through its walking-skeleton and fault journeys by its visible English UI labels, shuts `vouch-cosigner` down cleanly, records message/command/capability coverage in `coverage.json`, and writes `code/vouch/SPEC.md` straight from the passing run.
 
 Compare that day-one baseline to a conventional prototype full of mocked HTTP clients and unchecked glue. We didn't slow down by months of upfront "formal modeling" in a separate specification tool, and we didn't paint ourselves into an untestable corner. Starting outside-in from an English Journey gave us honest process boundaries; keeping `VouchCore` pure gave us fast proofs and an enclave-ready `ByteArray → ByteArray` core; and adding negative controls on day one ensured none of our gates can quietly go to sleep as Vouch grows across Chapters 5 through 9.
