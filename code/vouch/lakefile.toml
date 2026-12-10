@@ -1,9 +1,46 @@
 name = "vouch"
-defaultTargets = ["Vouch", "vouch-test"]
+defaultTargets = ["Vouch", "VouchCore", "VouchOracle", "VouchApp", "VouchProofs", "vouch-test", "vouch-fuzz", "vouch-cosigner", "vouch-journeys", "ios-project"]
+
+[[require]]
+name = "leannative"
+git = "https://github.com/LeanNative/leannative.git"
+subDir = "framework/lean"
+rev = "caeff7941bcead0154e317f6068a51710ce8a19b"
 
 [[lean_lib]]
 name = "Vouch"
 
+[[lean_lib]]
+name = "VouchCore"
+
+[[lean_lib]]
+name = "VouchOracle"
+
+[[lean_lib]]
+name = "VouchApp"
+
+[[lean_lib]]
+name = "VouchProofs"
+
+[[lean_lib]]
+name = "VouchJourneys"
+
 [[lean_exe]]
 name = "vouch-test"
 root = "Vouch.Test"
+
+[[lean_exe]]
+name = "vouch-fuzz"
+root = "Vouch.Fuzz"
+
+[[lean_exe]]
+name = "vouch-cosigner"
+root = "VouchCosigner.Main"
+
+[[lean_exe]]
+name = "vouch-journeys"
+root = "VouchJourneys.Main"
+
+[[lean_exe]]
+name = "ios-project"
+root = "VouchApp.Project"

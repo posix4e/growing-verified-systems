@@ -28,79 +28,79 @@ def defaultLimits : Limits :=
   , windowBlocks := 10
   , maxLifetime := 500 }
 
+def req (amount block : Nat) (recipient : String := "alice") : Request :=
+  { amount, block, recipient }
+
 def sections : List Section :=
   [ { title := "Approvals and ledger updates"
-      intro := "Requests within every bound advance the window and lifetime totals."
+      intro := "Requests within every bound are approved and recorded."
       rules :=
         [ { description := "approves a request within all bounds and records its spend"
             check := do
-              let req : Request := { amount := 60, block := 100, recipient := "alice" }
-              match step defaultLimits {} req with
+              match step defaultLimits {} (req 60 100) with
               | .approved next =>
-                assertEq "windowStart" next.windowStart 100
-                assertEq "windowSpent" next.windowSpent 60
+                assertEq "lastBlock" next.lastBlock 100
+                assertEq "windowSpent" (windowSpent defaultLimits next 100) 60
                 assertEq "lifetimeSpent" next.lifetimeSpent 60
               | .refused why => throw s!"unexpected refusal: {repr why}" }
-        , { description := "accumulates multiple requests inside the same block window"
+        , { description := "accumulates multiple requests inside the same rolling window"
             check := do
-              let r1 : Request := { amount := 100, block := 10, recipient := "alice" }
-              let r2 : Request := { amount := 100, block := 19, recipient := "bob" }
-              let final := run defaultLimits {} [r1, r2]
-              assertEq "windowStart" final.windowStart 10
-              assertEq "windowSpent" final.windowSpent 200
-              assertEq "lifetimeSpent" final.lifetimeSpent 200 } ] }
+              let final := run defaultLimits {} [req 100 10, req 100 19 "bob"]
+              assertEq "windowSpent" (windowSpent defaultLimits final 19) 200
+              assertEq "lifetimeSpent" final.lifetimeSpent 200 }
+        , { description := "approves a request that lands exactly on the window cap"
+            check := do
+              let l := run defaultLimits {} [req 100 10, req 100 11]
+              assertEq "approved spends" (approvals defaultLimits l [req 50 12])
+                [{ block := 12, amount := 50 }] } ] }
   , { title := "Policy refusals"
       intro := "Any violated rule refuses the request and leaves the ledger untouched."
       rules :=
         [ { description := "refuses a zero-amount request and leaves the ledger unchanged"
             check := do
-              let start : Ledger := { windowStart := 10, windowSpent := 40, lifetimeSpent := 40 }
-              let req : Request := { amount := 0, block := 10, recipient := "alice" }
-              assertEq "decision" (step defaultLimits start req) (.refused .zeroAmount)
-              assertEq "applied ledger" (apply defaultLimits start req) start }
+              let start := run defaultLimits {} [req 40 10]
+              assertEq "decision" (step defaultLimits start (req 0 10)) (.refused .zeroAmount)
+              assertEq "applied ledger" (apply defaultLimits start (req 0 10)) start }
         , { description := "refuses a request exceeding the per-request cap"
             check := do
-              let req : Request := { amount := 101, block := 10, recipient := "alice" }
-              assertEq "decision" (step defaultLimits {} req) (.refused .exceedsPerRequest) }
+              assertEq "decision" (step defaultLimits {} (req 101 10)) (.refused .exceedsPerRequest) }
         , { description := "refuses a request whose cumulative total exceeds the window cap"
             check := do
-              let l1 := run defaultLimits {}
-                [ { amount := 100, block := 10, recipient := "alice" }
-                , { amount := 100, block := 12, recipient := "bob" } ]
-              let over : Request := { amount := 60, block := 19, recipient := "carol" }
-              assertEq "decision" (step defaultLimits l1 over) (.refused .exceedsWindow)
-              assertEq "effectiveWindowSpent" (effectiveWindowSpent defaultLimits l1 19) 200 }
-        , { description := "refuses a request whose block height moves backward"
+              let l1 := run defaultLimits {} [req 100 10, req 100 12 "bob"]
+              assertEq "decision" (step defaultLimits l1 (req 60 19 "carol")) (.refused .exceedsWindow)
+              assertEq "windowSpent" (windowSpent defaultLimits l1 19) 200 }
+        , { description := "refuses a block height below the last approved one, even inside the window"
             check := do
-              let start : Ledger := { windowStart := 50, windowSpent := 80, lifetimeSpent := 80 }
-              let req : Request := { amount := 10, block := 49, recipient := "alice" }
-              assertEq "decision" (step defaultLimits start req) (.refused .blockMovedBackward) } ] }
-  , { title := "Window resets and lifetime cap"
-      intro := "Elapsed block windows reset the rolling budget while preserving the lifetime ceiling."
+              let start := run defaultLimits {} [req 10 10, req 10 19]
+              assertEq "decision" (step defaultLimits start (req 10 18)) (.refused .blockMovedBackward) } ] }
+  , { title := "Rolling window and lifetime cap"
+      intro := "Each spend counts against the window for windowBlocks blocks, then expires; the lifetime ceiling never resets."
       rules :=
-        [ { description := "resets window spend once windowBlocks have elapsed"
+        [ { description := "frees budget once a spend is windowBlocks blocks old"
             check := do
-              let l1 := run defaultLimits {}
-                [ { amount := 100, block := 10, recipient := "alice" }
-                , { amount := 100, block := 12, recipient := "bob" } ]
-              let nextWin : Request := { amount := 90, block := 20, recipient := "carol" }
-              match step defaultLimits l1 nextWin with
+              let l1 := run defaultLimits {} [req 100 10, req 100 12 "bob"]
+              match step defaultLimits l1 (req 90 20 "carol") with
               | .approved l2 =>
-                assertEq "windowStart" l2.windowStart 20
-                assertEq "windowSpent" l2.windowSpent 90
+                assertEq "windowSpent" (windowSpent defaultLimits l2 20) 190
                 assertEq "lifetimeSpent" l2.lifetimeSpent 290
               | .refused why => throw s!"unexpected refusal: {repr why}" }
-        , { description := "still enforces the lifetime cap across multiple reset windows"
+        , { description := "refuses a burst straddling a window boundary"
+            check := do
+              let burst := [req 100 10, req 100 19, req 50 19, req 100 20, req 100 20, req 50 20]
+              assertEq "approved total" (total (approvals defaultLimits {} burst)) 350
+              let l := run defaultLimits {} burst
+              assertEq "decision" (step defaultLimits l (req 50 20)) (.refused .exceedsWindow) }
+        , { description := "never expires spends when windowBlocks is zero"
+            check := do
+              let lim := { defaultLimits with windowBlocks := 0 }
+              let l := run lim {} [req 100 1, req 100 100, req 50 10000]
+              assertEq "decision" (step lim l (req 1 1000000)) (.refused .exceedsWindow) }
+        , { description := "still enforces the lifetime cap across many windows"
             check := do
               let l := run defaultLimits {}
-                [ { amount := 100, block := 10, recipient := "a" }
-                , { amount := 100, block := 11, recipient := "b" }
-                , { amount := 100, block := 20, recipient := "c" }
-                , { amount := 100, block := 21, recipient := "d" }
-                , { amount := 80, block := 30, recipient := "e" } ]
-              let overLife : Request := { amount := 30, block := 40, recipient := "f" }
+                [req 100 10, req 100 11, req 100 30, req 100 31, req 80 50]
               assertEq "lifetimeSpent before refusal" l.lifetimeSpent 480
-              assertEq "decision" (step defaultLimits l overLife) (.refused .exceedsLifetime) } ] } ]
+              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0

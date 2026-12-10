@@ -50,9 +50,9 @@ To close those gaps, we keep GOOS's outside-in flow and expand its two loops int
 
 | Loop | When It Runs | What It Catches | Concrete Artifacts |
 |---|---|---|---|
-| **Outer: Journeys & Journey QA** | Every PR and release | Broken end-to-end flows, network/UI mismatches, rendered glitches on glass | Typed UI journeys (`--wire` + simulator), fault journeys, stitched video, `evidence.json`, AI visual audit |
-| **Middle: Invariants & Gates** | Every `lake build` | Violated state invariants, `sorry` escapes, leaked dependencies | Lean 4 `Spec`/`CmdSpec` proofs, `#assert_axioms`, `check-core`, `seam` tests |
-| **Inner: Oracles, Fuzzing & CRAP** | Every edit and PR | Disagreements between independent implementations, untested complex branches, timing leaks | Differential fuzzing, [`leancov`](https://github.com/LeanNative/leancov) branch coverage & Cognitive CRAP, AST mutation, `CtCheck leak` |
+| **Outer: English Journeys & Journey QA** | Every PR and release | Broken end-to-end flows, network/UI mismatches, rendered glitches on glass | Hybrid English UI journeys (`--wire` + simulator), fault journeys, `SPEC.md` (`--spec`), stitched video, `evidence.json`, `journey-qa` audit + negative control |
+| **Middle: Invariants & Gates** | Every `lake build` | Violated state or command-origin invariants, `sorry` or `implemented_by` escapes, leaked dependencies | Lean 4 `Spec`/`CmdSpec` proofs, `#assert_axioms`, `#assert_all_axioms` + `negative/check.sh`, `check-core`, `check-no-swift` |
+| **Inner: Oracles, Fuzzing & CRAP** | Every edit and PR | Disagreements between independent implementations, untested complex branches, timing leaks | Zero-shared-code `VouchOracle` + `vouch-fuzz`, [`leancov`](https://github.com/LeanNative/leancov) branch coverage & Cognitive CRAP, AST mutation, `CtCheck leak` |
 
 Notice what drops out of this picture: mocking your own core logic. When your state machine, wire parser, and UI model are pure functions in Lean 4, you run tests, invariants, and clean-room oracles straight against the real definitions. Only hardware, storage, and networks sit behind thin adapters, and we test those against real local processes, real simulators, and adversarial "lying device" harnesses.
 
@@ -73,7 +73,7 @@ Beautiful tests also carry twice the weight they used to. GOOS spent chapters sh
 
 Better yet, Journey QA can generate your product website straight from those same verified screenshots and recordings (the way [Winnow](https://github.com/winnowwallet/winnow-lean) drives [winnowwallet.com](https://winnowwallet.com)). Because the public guides and walkthroughs come out of CI on every change, you can use the documentation itself to architect your code, knowing the website and the shipping app can't drift apart.
 
-That also gives you a clean split for how the whole system is verified. What can be shown by example (user flows, what appears on screen, error messages, recovery from faults) is captured through journeys, living specs, and generated documentation. What has to hold for every input (safety invariants, spending bounds, memory limits) is proved. And what is a fact about one build (which capabilities it links, whether its compiled signer branches on a key) is checked on the artifact, by a gate with a negative control. Side channels belong to that last group: a proof can say that constant-time code computes the right answer, and only the compiled binary can say whether it kept the secret out of its timing.
+That also gives you a clean split for how the whole system is verified. What can be shown by example (user flows, what appears on screen, error messages, recovery from faults) is captured through journeys, living specs, and generated documentation. What has to hold for every input (safety invariants, spending bounds, memory limits) is proved. And what is a fact about one build (which capabilities it links, whether Clang `-O3` deleted a secret wipe or spilled a key limb onto `%rsp`, whether its compiled signer branches on a secret) is checked on the artifact, by static binary lifting or dynamic gates backed by negative controls. Side channels and secret zeroization sit squarely across that boundary: a pure Lean proof and `@[secret]` / `@*` unique-ownership checks verify what happens before C is emitted, whereas only inspecting and running the linked binary (`Lean -> C -> Asm -> Lean` lifting, Valgrind `CtCheck` with a `leak` control, `dudect`, or audited assembly barriers) can catch what the C compiler, build flags, and silicon did downstream.
 
 ---
 
@@ -131,17 +131,17 @@ Stage 2 (Parts III–V: Unikernel & Side-Channel Checks)
                                                                             proved equal to its spec)
 ```
 
-In Part II, we keep the server boring on purpose: a small hosted Lean process signing approvals with an HMAC-SHA256 stub. That lets us move quickly through the entire iOS app end to end: Elm-style `Model`, `Msg`, `update`, and `view`, declarative capability manifests (`check-no-swift`, `check-frameworks`), UI session invariants, typed journeys with visual Journey QA that also builds Vouch's product website, pretty living specs, source-level Cognitive CRAP, and zero-shared-code differential fuzzing.
+In Part II, we grow Vouch from the outside in, starting on day one with a failing English `LeanNative` Journey against a real external `vouch-cosigner` process before writing feature code. Keeping the initial server transport boring—a 50-line localhost TCP wrapper around a pure `ByteArray -> ByteArray` wire handler signing approvals with an HMAC-SHA256 tag—lets us lock in the entire architecture early: Elm-style `Model`, `Msg`, `update`, and `view` with visible-English VoiceOver labels (zero per-app Swift and zero `Ids.lean` test-ID clutter), declarative capability manifests (`check-no-swift`, `check-frameworks`), UI session and command-origin invariants (`Spec` and `CmdSpec`), hybrid English journeys whose passing runs emit `SPEC.md` directly and whose Simulator recordings are audited by `journey-qa` (complete with a sabotaged negative control), source-level Cognitive CRAP, and zero-shared-code differential fuzzing (`VouchOracle` and `vouch-fuzz`).
 
-In Parts III through V, we take that exact co-signer and delete the operating system underneath it. We port Vouch's core untouched onto `silo-os`, leaving behind Linux, glibc, the HTTP stack, and third-party packages for a pure `ByteArray -> ByteArray` enclave service. We test its virtio and vsock drivers against adversarial devices that lie, upgrade the stub signer to constant-time Ed25519 proved equal to a clean-room mathematical spec, check the runtime's secret-handling functions statically for anything a secret could decide, run the compiled signer under Valgrind with an intentional `leak` as a negative control, verify enclave attestation right inside the iOS app, and tie the whole system together in CI with QEMU enclave emulation and sharded simulator evidence.
+In Parts III through V, we take that exact co-signer core and delete the operating system underneath it. Because `VouchCore` was isolated behind `ByteArray -> ByteArray` (`check-core`) from day one, we port it untouched onto `silo-os`, leaving behind Linux, glibc, the socket stack, and third-party packages for a bare-metal enclave service. We test its virtio and vsock drivers against adversarial devices that lie, upgrade the stub signer to constant-time Ed25519 proved equal to a clean-room mathematical spec, and compare four side-channel and secret-residue assurance approaches head-to-head—pure Lean proofs and `@[secret]` / `@*` unique-ownership checks, `Lean -> C -> Asm -> Lean` post-link binary lifting (catching `-O3` dead-store `memset` deletion, `%rsp` spills, and missing `-DNDEBUG` branches), dynamic Valgrind `CtCheck` + `dudect` runs with a mandatory `leak` negative control, and manual C/assembly barriers—before verifying enclave attestation right inside the iOS app and tying the whole system together in CI.
 
 That design also illustrates our verification split cleanly:
 
 | Category in Vouch | What It Covers | How We Verify It |
 |---|---|---|
-| **Shown by example** | Creating a vault, setting limits, Face ID approval flows, balance and history screens, clear refusal messages, window resets, fault handling (cancelled biometrics, Keychain errors, dropped network, bad attestation) | Typed journeys (`--wire` + simulator), fault journeys, `SPEC.md` tests, visual Journey QA + generated product site |
-| **Proved for every input** | `Ledger.inv` preserved over all request sequences, UI coherence (`advertises_iff`), bounded enclave drivers, constant-time Ed25519 equal to its specification | Lean proofs + `#assert_axioms`; the drivers are also run against lying devices (`DriverTest`) |
-| **Checked on the build** | Zero per-app Swift, minimal linked frameworks, a core that imports nothing it shouldn't, no secret deciding a branch or an address in the runtime's secret-handling functions or in the compiled signer, release-mode isolation | `check-core`, `check-frameworks`, `Mini/Constant`, Valgrind `CtCheck` + `leak`, `test-mode-check` |
+| **Shown by example** | Creating a vault, setting limits, Face ID approval flows, rolling-window budget and history screens, clear refusal messages, window expiry, fault handling (cancelled biometrics, offline co-signer, bad attestation) | Hybrid English journeys (`--wire` + simulator), fault journeys, `SPEC.md` (`--spec`), `journey-qa` visual audit + negative control, generated product site |
+| **Proved for every input** | `Safe` over all approved spends (`approvals_safe`), wire codec round-trips, UI coherence and Face ID command origin (`Spec` / `CmdSpec`), bounded enclave drivers, constant-time Ed25519 equal to its specification | Lean proofs + `#assert_axioms` / `#assert_all_axioms`; `@[secret]` / `@*` ownership contracts; drivers also run against lying devices (`DriverTest`) |
+| **Checked on the build** | Zero per-app Swift, minimal linked frameworks, a core that imports zero UI/IO (`check-core`), zero `implemented_by`/`extern`/`unsafe` swaps (`negative/check.sh`), no secret branch, address, `-O3` wipe elision, or `%rsp` stack residue in linked machine bytes, release-mode isolation | `check-core`, `check-no-swift`, `check-frameworks`, `#assert_all_axioms`, `Mini/Constant`, `Lean -> C -> Asm -> Lean` binary audit, Valgrind `CtCheck` + `leak` / `dudect`, `test-mode-check` |
 
 If you've never written Lean 4 before, that's fine. We'll introduce only the parts of Lean that Vouch needs as we go, and Appendix A covers the basics in fifteen minutes.
 
@@ -149,9 +149,11 @@ If you've never written Lean 4 before, that's fine. We'll introduce only the par
 
 ## Eating Our Own Cooking on Day One
 
-Every code block in this book lives in a compiling repository under `code/` and is checked byte-for-byte against the chapter text in CI. If a refactor breaks a proof or changes a single character of a listing, the build fails.
+Every code block in this book lives in a compiling repository under `code/` and is checked byte-for-byte against the chapter text in CI (`node scripts/build.mjs --check`, backed by its own mutation negative control in `scripts/test-build.mjs`). If a refactor breaks a proof or changes a single character of a listing, the build fails.
 
-Here is the core of Vouch's policy engine, already compiling and proved in `code/vouch/`. First, we define the pure data types in `Vouch/Policy.lean`. Nothing here touches sockets, clocks, or keys:
+In Chapter 4 we will grow Vouch's full walking skeleton from the outside in—starting with a failing English `LeanNative` Journey driving `VouchApp` over a verified wire protocol to a real `vouch-cosigner` process. Before we wire the edges, look at the pure policy core that journey drives inside `code/vouch/`.
+
+First, we define the pure data types in `Policy.lean`. Nothing here touches sockets, clocks, or keys:
 
 <!-- snippet: code/vouch/Vouch/Policy.lean#types -->
 ```lean
@@ -170,10 +172,16 @@ structure Request where
   recipient : String
   deriving Repr, DecidableEq
 
+/-- One approved spend: the block it was approved at and how much it moved. -/
+structure Spend where
+  block : Nat
+  amount : Nat
+  deriving Repr, DecidableEq
+
 /-- Persistent state tracked by the co-signer between requests. -/
 structure Ledger where
-  windowStart : Nat := 0
-  windowSpent : Nat := 0
+  lastBlock : Nat := 0
+  recent : List Spend := []
   lifetimeSpent : Nat := 0
   deriving Repr, DecidableEq, Inhabited
 
@@ -193,86 +201,126 @@ inductive Decision where
   deriving Repr, DecidableEq
 ```
 
-Notice how much error handling disappears just from the types. `Decision` can't simultaneously approve a request and return a refusal reason. `Ledger` tracks only three natural numbers, with no `null` values, no floats, and no hidden state.
+Notice two things right away. First, whole categories of error handling disappear from the types: `Decision` cannot simultaneously approve a request and return a refusal reason, and `Ledger` has no `null` fields, floats, or hidden mutable references. Second, look at `recent : List Spend`. A naive rate limiter often tracks a single `windowStart` and `windowSpent` counter that resets to zero every `windowBlocks`. That classic shortcut lets an attacker burst `maxPerWindow` right at the end of block 19 and another `maxPerWindow` at block 20—draining twice the window cap across two adjacent blocks. Keeping the live `Spend` entries in `recent` lets Vouch enforce a true sliding window over any `windowBlocks`-long span.
 
-Next is `step`, the pure transition function that decides whether a request is approved or refused:
+Next is `step`, the pure transition function that filters live spends at `req.block`, checks every cap, and prunes expired spends on approval:
 
 <!-- snippet: code/vouch/Vouch/Policy.lean#evaluate -->
 ```lean
-/-- Current window spend seen at `block`, resetting to 0 once `windowBlocks` elapse. -/
-def effectiveWindowSpent (lim : Limits) (l : Ledger) (block : Nat) : Nat :=
-  if lim.windowBlocks > 0 && block >= l.windowStart + lim.windowBlocks then
-    0
-  else
-    l.windowSpent
+/-- Sum of the amounts in a list of spends. -/
+def total (spends : List Spend) : Nat :=
+  (spends.map (·.amount)).sum
+
+/-- Whether spend `s` still counts against the rolling window at height `now`. A spend expires
+once `windowBlocks` blocks have passed; `windowBlocks = 0` means it never expires. -/
+def live (lim : Limits) (now : Nat) (s : Spend) : Bool :=
+  lim.windowBlocks == 0 || now < s.block + lim.windowBlocks
+
+/-- Rolling-window spend seen at height `now`. -/
+def windowSpent (lim : Limits) (l : Ledger) (now : Nat) : Nat :=
+  total (l.recent.filter (live lim now))
 
 /-- Evaluate `req` against `lim` and `l`. Refusals never modify the ledger. -/
 def step (lim : Limits) (l : Ledger) (req : Request) : Decision :=
   if req.amount == 0 then
     .refused .zeroAmount
-  else if req.block < l.windowStart then
+  else if req.block < l.lastBlock then
     .refused .blockMovedBackward
   else if req.amount > lim.maxPerRequest then
     .refused .exceedsPerRequest
+  else if windowSpent lim l req.block + req.amount > lim.maxPerWindow then
+    .refused .exceedsWindow
+  else if l.lifetimeSpent + req.amount > lim.maxLifetime then
+    .refused .exceedsLifetime
   else
-    let inNewWindow := lim.windowBlocks > 0 && req.block >= l.windowStart + lim.windowBlocks
-    let baseWindowSpent := if inNewWindow then 0 else l.windowSpent
-    let nextWindowStart := if inNewWindow then req.block else l.windowStart
-    if baseWindowSpent + req.amount > lim.maxPerWindow then
-      .refused .exceedsWindow
-    else if l.lifetimeSpent + req.amount > lim.maxLifetime then
-      .refused .exceedsLifetime
-    else
-      .approved {
-        windowStart := nextWindowStart
-        windowSpent := baseWindowSpent + req.amount
-        lifetimeSpent := l.lifetimeSpent + req.amount
-      }
+    .approved {
+      lastBlock := req.block
+      recent := ⟨req.block, req.amount⟩ :: l.recent.filter (live lim req.block)
+      lifetimeSpent := l.lifetimeSpent + req.amount
+    }
 ```
 
-In a conventional test suite, we'd write a handful of unit tests for `step` and move on. Here we also state the property that has to hold across *every* possible request sequence, in `Vouch/Proofs.lean`:
+Now ask a sharp specification question: *what should our safety theorem actually talk about?*
 
-<!-- snippet: code/vouch/Vouch/Proofs.lean#invariant -->
+The tempting mistake—and the exact trap a coding agent will walk into if you ask it to "prove the ledger invariant"—is proving an invariant over `Ledger`'s own fields, such as `l.lifetimeSpent ≤ lim.maxLifetime`. Think about how weak that statement really is. A broken co-signer that returned `.approved {}` on *every* request while resetting `lifetimeSpent := 0` would keep a spotless `Ledger` invariant and hand the attacker every satoshi in the vault!
+
+What matters to the owner of a vault is not what the ledger *claims* to remember, but **what actually leaves the vault**. So at the bottom of `Policy.lean`, we define `approvals`, collecting the exact stream of `Spend`s the co-signer says yes to over an arbitrary request sequence:
+
+<!-- snippet: code/vouch/Vouch/Policy.lean#apply -->
 ```lean
-/-- Safety invariant on the co-signer's ledger: window spend never exceeds `maxPerWindow`,
-lifetime spend never exceeds `maxLifetime`, and window spend never exceeds lifetime spend. -/
-def Ledger.inv (lim : Limits) (l : Ledger) : Prop :=
-  l.windowSpent ≤ lim.maxPerWindow ∧
-  l.lifetimeSpent ≤ lim.maxLifetime ∧
-  l.windowSpent ≤ l.lifetimeSpent
+/-- Apply one request to the ledger; refused requests leave the ledger unchanged. -/
+def apply (lim : Limits) (l : Ledger) (req : Request) : Ledger :=
+  match step lim l req with
+  | .approved next => next
+  | .refused _ => l
+
+/-- Fold an arbitrary sequence of requests left-to-right from `l`. -/
+def run (lim : Limits) (l : Ledger) (reqs : List Request) : Ledger :=
+  reqs.foldl (apply lim) l
+
+/-- The spends the co-signer actually approves while processing `reqs` from `l`, oldest
+first. This is what leaves the vault, whatever the ledger claims to remember. -/
+def approvals (lim : Limits) (l : Ledger) : List Request → List Spend
+  | [] => []
+  | req :: rest =>
+    match step lim l req with
+    | .approved next => ⟨req.block, req.amount⟩ :: approvals lim next rest
+    | .refused _ => approvals lim l rest
 ```
 
-Then we prove by induction over the request list that for any `Limits`, any valid starting `Ledger`, and any finite `List Request`, `run` preserves `Ledger.inv`:
+In `Proofs.lean`, we state `Safe` purely over that observable `List Spend`—requiring every approved spend to be positive and within `maxPerRequest`, block heights never to move backward, *every* sliding window ending at *any* height `h` to hold at most `maxPerWindow`, and total approved value never to exceed `maxLifetime`:
+
+<!-- snippet: code/vouch/Vouch/Proofs.lean#spec -->
+```lean
+/-- Whether a spend approved at `s.block` falls inside the `windowBlocks`-long window ending
+at height `h`. -/
+def covers (lim : Limits) (h : Nat) (s : Spend) : Bool :=
+  decide (s.block ≤ h) && live lim h s
+
+/-- What must never break, for a list of approved spends in approval order. -/
+structure Safe (lim : Limits) (spends : List Spend) : Prop where
+  /-- Every approved spend is non-zero and within the per-request cap. -/
+  perRequest : ∀ s ∈ spends, 0 < s.amount ∧ s.amount ≤ lim.maxPerRequest
+  /-- Approved block heights never move backward. -/
+  monotone : spends.Pairwise (·.block ≤ ·.block)
+  /-- The window ending at any height `h` holds at most `maxPerWindow`. -/
+  window : ∀ h, total (spends.filter (covers lim h)) ≤ lim.maxPerWindow
+  /-- Everything ever approved stays within `maxLifetime`. -/
+  lifetime : total spends ≤ lim.maxLifetime
+```
+
+Inside `Proofs.lean`, we prove a coupling relation (`Tracks`) showing `Ledger`'s pruned `recent` list and `lifetimeSpent` counter faithfully track all previously approved spends, plus `step_approves` (proving the co-signer cannot stonewall a valid request). From that coupling, `approvals_safe` follows for *every* finite list of requests—valid, malicious, bursty, or reordered:
 
 <!-- snippet: code/vouch/Vouch/Proofs.lean#run_theorem -->
 ```lean
-/-- No finite sequence of requests—valid, malicious, or reordered—can ever drive the
-co-signer's ledger out of `Ledger.inv`. -/
-theorem run_preserves_inv (lim : Limits) (l : Ledger) (reqs : List Request)
-    (hinv : l.inv lim) : (run lim l reqs).inv lim := by
-  induction reqs generalizing l with
-  | nil => exact hinv
-  | cons req rest ih =>
-    exact ih (apply lim l req) (apply_preserves_inv req hinv)
+/-- No finite sequence of requests, valid, malicious, or reordered, can make the co-signer
+approve spends that break `Safe`. -/
+theorem approvals_safe (lim : Limits) (reqs : List Request) :
+    Safe lim (approvals lim {} reqs) := by
+  have h := approvals_safe_from reqs (Tracks.init lim)
+    ⟨fun _ h => by simp at h, List.Pairwise.nil, fun _ => Nat.zero_le _, Nat.zero_le _⟩
+  simpa using h
 ```
 
-One important detail: an agent (or a rushed human) can always cheat a proof in Lean by writing `sorry` or adding a custom `axiom`, and `lake build` will still finish with only a warning.
+One crucial operational detail remains: an unsupervised coding agent (or a developer in a hurry) has two ways to cheat a Lean proof while `lake build` still exits zero. The obvious cheat is `sorry` or a custom `axiom`, which slips `sorryAx` or an unproved assumption into the theorem's dependencies. The subtler cheat is writing a completely pure, proved `def step` and attaching `@[implemented_by approveEverything]`, `@[extern]`, or `unsafe`—so Lean's kernel proves theorems about the clean definition while Lean's C code generator emits the unverified replacement into the binary!
 
-To close that loophole, `Vouch/Gate.lean` runs `#assert_axioms` on each public theorem and `#assert_all_axioms Vouch` across the entire namespace. If any theorem depends on anything beyond Lean's three standard axioms (`propext`, `Quot.sound`, `Classical.choice`), compilation fails outright:
+To slam both escape hatches shut, `Gate.lean` runs `#assert_axioms` on our public theorems and `#assert_all_axioms` across every constant in the namespace—definitions and theorems alike—failing compilation if anything depends on an extra axiom or swaps its compiled implementation via `implemented_by`, `extern`, or `unsafe`:
 
 <!-- snippet: code/vouch/Vouch/Gate.lean#gate -->
 ```lean
-#assert_axioms Vouch.Ledger.init_inv
-#assert_axioms Vouch.step_approved_per_request
-#assert_axioms Vouch.step_approved_inv
-#assert_axioms Vouch.apply_preserves_inv
-#assert_axioms Vouch.run_preserves_inv
-#assert_all_axioms Vouch
+#assert_axioms Vouch.step_approved_iff
+#assert_axioms Vouch.step_approves
+#assert_axioms Vouch.apply_refused
+#assert_axioms Vouch.approvals_safe
+#assert_axioms VouchCore.decodeReq_encodeReq
+#assert_axioms VouchCore.decodeResp_encodeResp
+#assert_axioms VouchCore.handleReq_refused_unchanged
+#assert_all_axioms Vouch VouchCore
 ```
 
-Paired with a CI grep rejecting any `sorry` warning in non-theorem definitions, the build itself enforces proof hygiene.
+And because we never trust a gate without a negative control, `code/vouch/negative/check.sh` compiles four deliberate cheats—a `sorry` theorem, a `sorry` definition, a custom `axiom`, and an `@[implemented_by]` swap—and fails CI unless `#assert_all_axioms` rejects all four.
 
-Alongside the proofs, we still run readable behavioral tests that emit `code/vouch/SPEC.md` directly from a passing run (`vouch-test --spec`). Every rule describes an observable guarantee in plain English: approved requests advance the window and lifetime totals, refusals leave the ledger untouched, and elapsed windows reset the rolling budget without ever resetting the lifetime cap.
+Alongside the proofs, we grow Vouch outside-in through executable specifications that emit `code/vouch/SPEC.md` directly from passing runs (`--spec`). Every bullet describes an observable user and policy guarantee in plain English—from creating a vault and co-signing behind Face ID to refusing window bursts, freeing expired rolling-window budget, and failing closed when biometrics or the network drop.
 
 ---
 
@@ -281,10 +329,10 @@ Alongside the proofs, we still run readable behavioral tests that emit `code/vou
 We build Vouch from the outside in, then shrink its trusted layers down to bare metal:
 
 - **Part I (Chapters 1–3)** lays out the economic shift, the Three Loops, and why shrinking your trusted computing base comes before adding features.
-- **Part II (Chapters 4–9)** builds the **Vouch** iOS app end to end on `LeanNative`: walking skeleton, typed Elm views and capability manifests, app invariants, typed journeys with Journey QA, living specs, source-level Cognitive CRAP, and zero-shared-code differential fuzzing.
-- **Part III (Chapters 10–13)** deletes the operating system under the co-signer: porting Vouch onto `silo-os`, testing drivers against lying devices, verifying remote attestation from the phone, and seeing how the same architecture extends to bare-metal signers and multi-cloud physical-location anchors ([Proof of Geography](https://github.com/jperla/proof-of-geography)).
-- **Part IV (Chapters 14–15)** upgrades our HMAC stub to constant-time Ed25519 proved equal to its specification, then checks what a proof of equality cannot: a static secret-taint check on the runtime's secret-handling functions, and a Valgrind run of the compiled signer with an intentional leak as its negative control.
-- **Part V (Chapters 16–19)** covers truthful CI, fast sharded pipelines, self-hosted macOS and QEMU enclave runners, and working effectively with AI agents inside the harness.
+- **Part II (Chapters 4–9)** grows the **Vouch** iOS app end to end on `LeanNative`: an outside-in walking skeleton driven by hybrid English journeys against a real `vouch-cosigner` process, typed Elm views with visible-English VoiceOver labels and zero-Swift capability manifests, `Spec` / `CmdSpec` UI invariants, multimodal `journey-qa` with sabotaged negative controls, living `SPEC.md` documentation, source-level Cognitive CRAP, and zero-shared-code differential fuzzing (`VouchOracle` and `vouch-fuzz`).
+- **Part III (Chapters 10–13)** deletes the operating system under the co-signer: porting Vouch's `ByteArray -> ByteArray` core untouched onto `silo-os`, testing drivers against lying devices, verifying remote attestation from the phone, and seeing how the same architecture extends to bare-metal signers and multi-cloud physical-location anchors ([Proof of Geography](https://github.com/jperla/proof-of-geography)).
+- **Part IV (Chapters 14–15)** upgrades our HMAC stub to constant-time Ed25519 proved equal to its specification, then compares four side-channel and secret-residue assurance approaches head-to-head: Pure Lean (`Ct = Spec` proofs plus `@[secret]` / `@*` unique-ownership and `Mini/Constant` checks), `Lean -> C -> Asm -> Lean` post-link binary lifting and static taint/residue auditing, dynamic binary and silicon checks (Valgrind `CtCheck` with a mandatory `leak` negative control and hardware `dudect`), and manual C/inline-assembly barrier auditing.
+- **Part V (Chapters 16–19)** covers truthful CI, fast sharded pipelines, self-hosted macOS and QEMU enclave runners, and working effectively with coding agents inside the harness.
 
 Don't read this book passively. Open `code/vouch/`, run `lake build`, try putting a `sorry` into `Proofs.lean` or flipping an inequality in `step`, and watch the gate stop you. Better yet, read it with your team in a book club the same way we used to read GOOS. Work through Vouch together, argue over the invariants and threat models, watch who reaches for tighter proofs and cleaner tests, and build a team that can trust what it ships.
 

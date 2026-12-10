@@ -2,31 +2,85 @@
 
 *Journeys, Invariants, Unikernels, and Truthful CI in the Age of AI*
 
-In 2009, *Growing Object-Oriented Software, Guided by Tests* (GOOS) taught a generation of engineers how to grow reliable systems from the outside in using walking skeletons, real acceptance tests, and fast mocked unit loops.
+In 2009, [*Growing Object-Oriented Software, Guided by Tests*](http://www.growing-object-oriented-software.com/) (GOOS) taught a generation of engineers how to grow reliable systems from the outside in using walking skeletons, real acceptance tests, and fast inner unit loops.
 
-That book assumed typing code was expensive. In the age of AI coding agents, generating code is almost free—while **specifying what must never break, catching plausible lies, and minimizing what you have to trust** have become the whole job. Practices that once looked like NASA cosplay—machine-checked formal proofs, visual QA teams on every commit, independent zero-shared-code reference implementations, continuous fuzzing, and bare-metal unikernels without Linux—are now practical for a single engineer or a small team.
+That book assumed typing code was expensive. Today, generating code is almost free—while **specifying what must never break, catching plausible lies, and minimizing what you have to trust** have become the whole job. Practices that once looked like NASA cosplay—machine-checked formal proofs, multimodal visual QA on every commit, independent zero-shared-code reference implementations, continuous differential fuzzing, and bare-metal unikernels without Linux—are now practical for a single engineer or a small team.
 
-This repository holds both the manuscript and the compiling, proof-gated companion codebase (**Vouch**, a policy-enforced co-signing vault that starts as an iOS app on LeanNative and shrinks its server into a `silo-os` unikernel with constant-time cryptography proved equal to its specification, and remote attestation).
+This repository holds both the manuscript and the compiling, proof-gated companion codebase (**Vouch**, a 2-of-2 policy-enforced co-signing vault written in [Lean 4](https://lean-lang.org/)). Across five parts, Vouch is grown from the outside in and hardened down to bare metal:
+
+- **Visible-English [`LeanNative`](https://github.com/LeanNative/leannative) Journeys & Multimodal `journey-qa`:** Grown outside-in from hybrid inline English + Visible-English DSL journeys (`VouchJourneys`, zero `Ids.lean` identifier clutter and zero per-app Swift) driving `VouchApp` over localhost TCP against a real spawned `vouch-cosigner` process—producing sub-second headless `--wire` checks, `code/vouch/SPEC.md` living specifications (`--spec`), booted iOS Simulator glass evidence (`ui-tests` + `journey-media` PNGs and stitched H.264 MP4 video), and three-way `journey-qa` audits backed by mandatory sabotaged negative controls.
+- **`Spec` / `CmdSpec` UI Invariants & Rolling-Window `Safe` Proofs:** Kernel-checked theorems over observable outputs rather than internal ledger bookkeeping—proving `approvals_safe` (`Safe` across arbitrary spend request sequences), lossless LEB128 wire round-trips (`decodeReq_encodeReq`, `decodeResp_encodeResp`) and refusal/malformed state immutability, and `LeanNative.Spec` / `CmdSpec` session and command-origin theorems (`view_sat`, `reachable_spends_safe`, and `cosigner_cmd_requires_biometric` guaranteeing no spend command leaves the phone without Face ID)—locked down by `#assert_axioms` and `#assert_all_axioms` (`Vouch/Gate.lean`, `VouchApp/Gate.lean`) rejecting `sorryAx`, extra axioms, `implemented_by`, `extern`, and `unsafe`, verified by deliberate cheat negative controls (`negative/check.sh`).
+- **Zero-Shared-Code `VouchOracle` Differential Fuzzing:** A clean-room policy and cursor-based wire oracle (`VouchOracle`, enforced by `scripts/check-core` to share zero helpers with `VouchCore`) replaying full unpruned history against deterministic SplitMix64 multi-window spend bursts and mutated wire packets (`vouch-fuzz`), paired with [`leancov`](https://github.com/LeanNative/leancov) source-level branch coverage and Cognitive CRAP.
+- **Shrinking the Server onto [`silo-os`](https://github.com/posix4e/silo-os) with Remote Attestation:** Because `VouchCore` is isolated behind a pure `ByteArray → ByteArray` boundary (`handleBytes`) with zero UI or `IO` imports, Part III deletes Linux, libc, and POSIX sockets underneath the co-signer, lifting `handleBytes` untouched onto a bare-metal `silo-os` enclave unikernel tested against lying virtio/vsock devices and verified from `VouchApp` via cryptographic Nitro/TDX remote attestation.
+- **Four-Layer Side-Channel & Binary-Assurance Architecture:** Part IV upgrades the HMAC-SHA256 tag stub to constant-time Ed25519 proved equal to a clean-room specification (`Ct = Spec`) and compares four timing-leak and secret-residue assurance layers head-to-head: Pure Lean (`@[secret]` / `@*` unique-ownership contracts and `Mini/Constant` IR checks before `.c` emission), `Lean → C → Asm → Lean` post-link binary lifting and static taint/stack-residue auditing (catching Clang `-O3` dead-store `memset` deletion, `%rsp` spills, and missing `-DNDEBUG` branches), dynamic binary and silicon checks (Valgrind `CtCheck` and hardware `dudect` paired with mandatory `leak` negative controls), and manual C/inline-assembly optimization barriers.
+
+## Drafted Manuscript & Blueprint
+
+Every code listing in the manuscript carries a `<!-- snippet: path#region -->` anchor verified byte-for-byte against compiling files in `code/vouch/` (`26` regions checked on every build):
+
+| File | Chapter / Blueprint | Focus & Verified Artifacts |
+|---|---|---|
+| `OUTLINE.md` | *Full Book Blueprint (19 Chapters + 2 Appendices)* | Five-part roadmap from outside-in `LeanNative` apps to `silo-os` unikernels, the four-approach side-channel comparison matrix, and truthful CI |
+| `chapters/01-when-code-became-free.md` | *Chapter 1: When Code Became Free* | Why cheap code inverts GOOS's economics, the Three Loops, Vouch's sliding-window `Policy.lean`, `approvals_safe` over observable outputs, and `#assert_all_axioms` + `negative/check.sh` |
+| `chapters/04-the-walking-skeleton.md` | *Chapter 4: The Walking Skeleton* | Day-one vertical slice across all five TCB seams: LEB128 wire codec + round-trip proofs, 50-line `vouch-cosigner` TCP process, zero-Swift `VouchApp` + `Spec` / `CmdSpec` Face ID theorems, and `VouchOracle` + `vouch-fuzz` |
+| `chapters/07-typed-journeys-and-journey-qa.md` | *Chapter 7: English Journeys and Journey QA* | VoiceOver visible-English selectors, hybrid inline English + Visible-English Lean 4 `do`-DSL, fail-closed fault injection (`failNext "auth"`, killing `vouch-cosigner`), `--spec` `SPEC.md` generation, and multimodal `journey-qa` with its sabotaged negative control |
+
+## Vouch's Five TCB Seams (`code/vouch/`)
+
+All companion code lives inside one Lean 4 Lake workspace (`code/vouch/`) partitioned into five strict seams:
+
+| Seam & Path | Responsibility | Boundary Rule | Enforcing Gate |
+|---|---|---|---|
+| **`VouchCore`** (`VouchCore/`, `Vouch/`) | Pure rolling-window spending policy (`step`, `approvals`), LEB128 wire codec (`handleBytes`), `approvals_safe`, and `WireProofs.lean` | Zero UI, socket, or `IO` imports; zero `sorry`, extra axioms, `implemented_by`, `extern`, or `unsafe` | `scripts/check-core`, `Vouch/Gate.lean`, `negative/check.sh` |
+| **`VouchCosigner`** (`VouchCosigner/`) | ~50-line localhost TCP server (`vouch-cosigner`) framing byte slices into `VouchCore.Wire.handleBytes`, ready to lift onto `silo-os` vsock | Contains zero policy branches or parsing logic outside `handleBytes` | `vouch-journeys` (ephemeral process lifecycle) |
+| **`VouchApp`** (`VouchApp/`) | Pure-Lean `LeanNative` iOS/Mac app (`Model`, `Msg`, `update`, `cmds`, `view`) with visible-English labels, `auth` + `keychain.*` manifest (`0` Swift), and `VouchApp/Spec.lean` UI invariants | Links only declared Apple frameworks; `Cmd.cosignApprove` unreachable without `Host.biometricSucceeded` | `VouchApp/Gate.lean` (`#assert_all_axioms`), `check-no-swift`, `check-frameworks` |
+| **`VouchOracle`** (`VouchOracle/`, `Vouch/Fuzz.lean`) | Clean-room unpruned-history policy evaluator (`evalFromHistory`) and cursor-based wire codec (`oracleHandleBytes`) hammered against `VouchCore` | Shares zero policy or wire modules/helpers with `Vouch` or `VouchCore` | `scripts/check-core`, `vouch-fuzz` (`1,000` streams + malformed-byte checks) |
+| **`VouchJourneys`** (`VouchJourneys/`, `SPEC.md`) | Four end-to-end hybrid English journeys (`vouch-journeys`) spawning and terminating real `vouch-cosigner` processes across `--wire` and iOS Simulator | Drives visible English labels only (`0` element IDs) and leaves zero stray `vouch-cosigner` processes | `vouch-journeys --spec` (`SPEC.md` diff), `ui-tests`, `journey-media`, `journey-qa` |
 
 ## Repository Layout
 
-- `chapters/` — Manuscript chapters in Markdown (each code listing verified byte-for-byte against `code/`).
-- `OUTLINE.md` — Full 19-chapter + 2-appendix book blueprint.
-- `code/vouch/` — Companion Lean 4 package (`VouchCore`, proofs, axiom gate, and living-spec test suite).
-- `scripts/` — Zero-dependency static web-book builder, snippet drift verifier (`--check` / `--sync`), negative-control test (`test-build.mjs`), and print stylesheet.
-- `.github/workflows/ci.yml` — Truthful CI pipeline checking proofs, `sorry` freedom, tests, `SPEC.md` freshness, snippet drift, and the built web-book.
+- `chapters/` — Drafted manuscript chapters in Markdown with byte-for-byte snippet anchors into `code/vouch/`.
+- `OUTLINE.md` — Complete 19-chapter and 2-appendix book blueprint.
+- `book.json` — Book metadata and chapter navigation manifest consumed by `scripts/build.mjs`.
+- `code/vouch/` — Unified Lean 4 companion workspace (`VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, `VouchJourneys`), `SPEC.md` living specification, `scripts/check-core`, and `negative/check.sh`.
+- `scripts/` — Zero-dependency static web-book builder (`build.mjs`), byte-for-byte snippet drift verifier (`--check` / `--sync`), mutation negative-control test (`test-build.mjs`), and print-ready stylesheet (`style.css`).
+- `.github/workflows/ci.yml` — Truthful CI pipeline checking Lean proofs, `sorry` freedom, negative controls, TCB seam isolation, unit tests, differential fuzzing, headless wire journeys, `SPEC.md` freshness, `journey-qa` (with its sabotaged negative control), snippet drift, and the built web-book.
 
 ## Verify and Build
 
+### 1. Headless Proofs, Negative Controls, TCB Seams, Fuzzer, Living Spec, and Wire Journey QA
+
 ```sh
-# 1. Build Vouch, check all proofs and axiom gates, run tests, and regenerate SPEC.md
 cd code/vouch
 lake build
+./negative/check.sh
+./scripts/check-core
 ./.lake/build/bin/vouch-test
-./.lake/build/bin/vouch-test --spec > SPEC.md
+./.lake/build/bin/vouch-fuzz
+LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire --spec-out SPEC.md
+./.lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-wire
 cd ../..
+```
 
-# 2. Run the snippet-verifier negative control, verify all book snippets, and build dist/
+### 2. Real iOS Simulator Glass, Video Stitching, and Multimodal Journey QA
+
+Requires macOS with Xcode and an iOS Simulator runtime (uses the pinned `LeanNative` package fetched into `code/vouch/.lake/packages/leannative` by `lake build`):
+
+```sh
+APP_DIR=code/vouch APP_ROOT=VouchApp SCHEME=Vouch \
+  code/vouch/.lake/packages/leannative/framework/native/ci/build-ios Debug iossim
+APP_DIR=code/vouch APP_ROOT=VouchApp SCHEME=Vouch \
+  UI_PREPARED=1 UI_OUT=/tmp/vouch-sim-ui \
+  UI_JOURNEY="$PWD/code/vouch/.lake/build/bin/vouch-journeys" \
+  code/vouch/.lake/packages/leannative/framework/native/ci/ui-tests
+code/vouch/.lake/packages/leannative/framework/native/ci/journey-media /tmp/vouch-sim-ui /tmp/vouch-sim-media
+code/vouch/.lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-sim-ui \
+  --media /tmp/vouch-sim-media --require-png --require-video
+```
+
+### 3. Snippet-Verifier Negative Control, Byte-for-Byte Snippet Check, and Web-Book Build
+
+```sh
 node scripts/test-build.mjs
 node scripts/build.mjs --check
 node scripts/build.mjs

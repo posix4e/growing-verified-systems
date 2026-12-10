@@ -21,9 +21,11 @@ jobs:
 
       - name: Install elan and pinned Lean toolchain
         run: |
+          set -euo pipefail
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/elan" toolchain install "$(cat code/vouch/lean-toolchain)"
+          t="$(cat code/vouch/lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain list | awk '{print $1}' | grep -qxF "$t" || "$HOME/.elan/bin/elan" toolchain install "$t"
 
       - name: Build Vouch, check axiom gates, and reject any sorry
         working-directory: code/vouch
@@ -35,13 +37,23 @@ jobs:
             exit 1
           fi
 
-      - name: Run pretty tests and verify SPEC.md is current
+      - name: Run negative controls, TCB seam check, unit tests, and differential fuzzer
         working-directory: code/vouch
         run: |
           set -euo pipefail
+          ./negative/check.sh
+          ./scripts/check-core
           ./.lake/build/bin/vouch-test
-          ./.lake/build/bin/vouch-test --spec > /tmp/SPEC.generated.md
-          diff -u SPEC.md /tmp/SPEC.generated.md
+          ./.lake/build/bin/vouch-fuzz
+
+      - name: Run headless wire journeys, verify SPEC.md is current, and run journey-qa
+        working-directory: code/vouch
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/vouch-wire
+          LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire
+          diff -u SPEC.md /tmp/vouch-wire/SPEC.md
+          python3 .lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-wire
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
