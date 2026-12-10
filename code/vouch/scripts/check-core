@@ -1,122 +1,85 @@
 #!/usr/bin/env bash
-# TCB boundary check for code/vouch:
-# 1. VouchCore (plus Vouch/Policy.lean and Vouch/Proofs.lean) must have ZERO imports or uses of
-#    LeanNative, VouchApp, VouchCosigner, VouchJourneys, VouchOracle, Std.Async, System, or IO.
-# 2. VouchOracle must share ZERO imports or references with Vouch / VouchCore / LeanNative.
+# TCB boundary check for code/vouch. The verdict comes from Lean, not from the source text:
+# `#assert_core_seam` and `#assert_oracle_seam` (Vouch/Audit.lean) read the compiled modules'
+# real import graph, declarations and attributes.
+# 1. The core (Vouch/Policy.lean, Vouch/Proofs.lean, VouchCore.lean, VouchCore/**) must import,
+#    transitively, nothing outside `Init` and itself; must not mention `IO` in any form; and
+#    every constant it declares or leads to must pass the axiom gate (no `sorry`, extra axiom,
+#    `implemented_by`, `extern`, `unsafe`, or `opaque`/`partial`).
+# 2. The oracle (VouchOracle.lean, VouchOracle/**) must import, transitively, nothing outside
+#    `Init` and itself. That is all this says about the oracle: it cannot refer to a
+#    declaration of the core. Whether its logic was copied from the core is not checked.
+#
+# For the negative controls in negative/check.sh, extra modules can be put under the check:
+#   --core FILE    treat FILE as one more core module
+#   --oracle FILE  treat FILE as one more oracle module
+#   --lib FILE     compile FILE so the modules after it can import it; it is not checked itself
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-python3 - "$ROOT" "$@" <<'PY'
-import pathlib, re, sys
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 
-root = pathlib.Path(sys.argv[1])
-errors = []
+module_of() { # <path relative to the package root>: its module name
+  local m="${1%.lean}"
+  echo "${m//\//.}"
+}
 
-core_files = sorted(
-    [root / "Vouch" / "Policy.lean", root / "Vouch" / "Proofs.lean", root / "VouchCore.lean"]
-    + list((root / "VouchCore").glob("*.lean"))
-)
+core=()
+for f in Vouch/Policy.lean Vouch/Proofs.lean VouchCore.lean $(find VouchCore -name '*.lean' | sort); do
+  core+=("$(module_of "$f")")
+done
+oracle=()
+for f in VouchOracle.lean $(find VouchOracle -name '*.lean' | sort); do
+  oracle+=("$(module_of "$f")")
+done
 
-forbidden_core_imports = (
-    "LeanNative",
-    "VouchApp",
-    "VouchCosigner",
-    "VouchJourneys",
-    "VouchOracle",
-    "Std.Async",
-    "Std.Net",
-    "System",
-    "Lean",
-)
+# The verdict is about the compiled modules, so they must be current.
+if ! out="$(lake build Vouch VouchCore VouchOracle 2>&1)"; then
+  echo "$out" >&2
+  echo "check-core FAIL: the core and oracle do not build" >&2
+  exit 1
+fi
+LEAN_PATH="$work:$(lake env printenv LEAN_PATH)"
+export LEAN_PATH
 
-forbidden_core_tokens = [
-    (re.compile(r"\bIO\b"), "IO reference"),
-    (re.compile(r"\bStd\.Async\b"), "Std.Async reference"),
-    (re.compile(r"@\[extern"), "@[extern] attribute"),
-    (re.compile(r"@\[implemented_by"), "@[implemented_by] attribute"),
-    (re.compile(r"\bunsafe\b"), "unsafe keyword"),
-    (re.compile(r"\bsorry\b"), "sorry token"),
-]
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] || { echo "check-core: $1 needs a file" >&2; exit 2; }
+  flag="$1"; file="$2"; shift 2
+  name="$(basename "$file" .lean)"
+  case "$flag" in
+    --lib) ;;
+    --core) core+=("$name") ;;
+    --oracle) oracle+=("$name") ;;
+    *) echo "check-core: unknown option $flag" >&2; exit 2 ;;
+  esac
+  if ! out="$(lake env lean --root="$(dirname "$file")" -o "$work/$name.olean" "$file" 2>&1)"; then
+    echo "$out" >&2
+    echo "check-core: $file does not compile" >&2
+    exit 2
+  fi
+done
 
-def rel(path):
-    return path.relative_to(root) if path.is_relative_to(root) else path
+{
+  echo "import Vouch.Audit"
+  printf 'import %s\n' "${core[@]}" "${oracle[@]}"
+  echo "#assert_core_seam ${core[*]}"
+  echo "#assert_oracle_seam ${oracle[*]}"
+} > "$work/CheckCore.lean"
 
-def strip_comments(src: str) -> str:
-    out = []
-    i, n, depth = 0, len(src), 0
-    in_str = False
-    while i < n:
-        if depth == 0 and not in_str and src[i:i+2] == "--":
-            while i < n and src[i] != "\n":
-                i += 1
-            continue
-        if not in_str and src[i:i+2] == "/-":
-            depth += 1
-            i += 2
-            continue
-        if depth > 0 and src[i:i+2] == "-/":
-            depth -= 1
-            i += 2
-            continue
-        if depth == 0:
-            if src[i] == '"' and (i == 0 or src[i-1] != "\\"):
-                in_str = not in_str
-            out.append(src[i])
-        i += 1
-    return "".join(out)
-
-oracle_files = sorted([root / "VouchOracle.lean"] + list((root / "VouchOracle").glob("*.lean")))
-
-# Extra modules for the negative controls: `--core FILE` and `--oracle FILE` are checked as if
-# they belonged to the core or the oracle; `--lib FILE` is a module they import.
-args = sys.argv[2:]
-while args:
-    flag, value = args[0], pathlib.Path(args[1]).resolve()
-    args = args[2:]
-    if flag == "--core":
-        core_files.append(value)
-    elif flag == "--oracle":
-        oracle_files.append(value)
-    elif flag != "--lib":
-        sys.exit(f"check-core: unknown option {flag}")
-for path in core_files:
-    if not path.exists():
-        errors.append(f"missing core file: {rel(path)}")
-        continue
-    code = strip_comments(path.read_text(encoding="utf-8"))
-    for line in code.splitlines():
-        m = re.match(r"^\s*import\s+([A-Za-z0-9_.]+)", line)
-        if m:
-            imp = m.group(1)
-            if any(imp == p or imp.startswith(p + ".") for p in forbidden_core_imports):
-                errors.append(f"{rel(path)}: forbidden core import `{imp}`")
-    for rx, desc in forbidden_core_tokens:
-        if rx.search(code):
-            errors.append(f"{rel(path)}: forbidden {desc} in VouchCore")
-
-for path in oracle_files:
-    if not path.exists():
-        errors.append(f"missing oracle file: {rel(path)}")
-        continue
-    code = strip_comments(path.read_text(encoding="utf-8"))
-    for line in code.splitlines():
-        m = re.match(r"^\s*import\s+([A-Za-z0-9_.]+)", line)
-        if m:
-            imp = m.group(1)
-            if not (imp == "VouchOracle" or imp.startswith("VouchOracle.")):
-                errors.append(f"{rel(path)}: VouchOracle must be zero-shared-code, found import `{imp}`")
-    if re.search(r"\b(Vouch|VouchCore|LeanNative)\b", code):
-        errors.append(f"{rel(path)}: VouchOracle references Vouch/VouchCore/LeanNative")
-
-if errors:
-    for e in errors:
-        print(f"check-core FAIL: {e}", file=sys.stderr)
-    sys.exit(1)
-
-print(
-    f"check-core: OK ({len(core_files)} core modules free of UI/IO/unsafe; "
-    f"{len(oracle_files)} oracle modules share 0 code with VouchCore)"
-)
-PY
+code=0
+out="$(lake env lean "$work/CheckCore.lean" 2>&1)" || code=$?
+verdicts="$(grep -c 'check-core: OK' <<<"$out" || true)"
+if [ "$code" -eq 0 ] && [ "$verdicts" -eq 2 ] && ! grep -q 'check-core FAIL' <<<"$out"; then
+  grep -o 'check-core: OK.*' <<<"$out"
+  exit 0
+fi
+if grep -q 'check-core FAIL' <<<"$out"; then
+  grep -o 'check-core FAIL.*' <<<"$out" >&2
+else
+  echo "$out" >&2
+  echo "check-core: the check itself did not run to a verdict" >&2
+fi
+exit 1

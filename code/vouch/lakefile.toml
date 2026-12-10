@@ -1,5 +1,5 @@
 name = "vouch"
-defaultTargets = ["Vouch", "VouchCore", "VouchOracle", "VouchApp", "VouchProofs", "vouch-test", "vouch-fuzz", "vouch-cosigner", "vouch-journeys", "ios-project"]
+defaultTargets = ["Vouch", "VouchCore", "VouchOracle", "VouchApp", "VouchProofs", "VouchCosigner", "vouch-test", "vouch-fuzz", "vouch-cosigner", "vouch-journeys", "ios-project"]
 
 [[require]]
 name = "leannative"
@@ -21,6 +21,10 @@ name = "VouchApp"
 
 [[lean_lib]]
 name = "VouchProofs"
+
+[[lean_lib]]
+name = "VouchCosigner"
+globs = ["VouchCosigner.Gate"]
 
 [[lean_lib]]
 name = "VouchJourneys"

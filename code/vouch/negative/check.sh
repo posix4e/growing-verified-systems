@@ -67,6 +67,7 @@ seam_case "Std.Internal.UV" --core $s/CoreSameLineImport.lean
 seam_case "BaseIO" --core $s/CoreBaseIO.lean
 seam_case "implemented_by" --core $s/CoreHiddenSwap.lean
 seam_case "implemented_by" --core $s/CoreSwap.lean
+seam_case "implemented_by" --core $s/CoreModuleSwap.lean
 seam_case "extern" --core $s/CoreExtern.lean
 seam_case "unsafe" --core $s/CoreUnsafe.lean
 seam_case "sorry" --core $s/CoreSorry.lean
