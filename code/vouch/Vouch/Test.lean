@@ -120,7 +120,21 @@ def sections : List Section :=
               let (st, spent) := sendAll {} [.configure "vault" lim, .approve (req 100 10)]
               assertEq "spent up to the cap" spent [{ block := 10, amount := 100 }]
               let (_, again) := sendAll st [.configure "vault" lim, .approve (req 100 10)]
-              assertEq "spends approved after the second configure" again [] } ] } ]
+              assertEq "spends approved after the second configure" again [] }
+        , { description := "answers a second configure with an explicit refusal and keeps the first limits and the ledger"
+            check := do
+              let (st, _) := sendAll {} [.configure "vault" defaultLimits, .approve (req 60 100)]
+              let loose : Limits :=
+                { maxPerRequest := 1000000, maxPerWindow := 1000000, windowBlocks := 1, maxLifetime := 1000000 }
+              let (st', reply) := VouchCore.handleReq st (.configure "takeover" loose)
+              assertEq "reply" reply .alreadyConfigured
+              assertEq "state" st' st
+              assertEq "limits" st'.limits defaultLimits
+              assertEq "lifetimeSpent" st'.ledger.lifetimeSpent 60 }
+        , { description := "approves nothing before the first configure"
+            check := do
+              let (_, spent) := sendAll {} [.approve (req 10 1), .status, .approve (req 10 2)]
+              assertEq "approved spends" spent [] } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0
@@ -129,7 +143,7 @@ def runAll : IO (Nat × Nat × List String) := do
   let mut lines : List String :=
     [ "# Vouch, as its tests say"
     , ""
-    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy`."
+    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy` or `VouchCore.Wire`."
     , "" ]
   for sec in sections do
     lines := lines ++ [s!"## {sec.title}", "", sec.intro, ""]

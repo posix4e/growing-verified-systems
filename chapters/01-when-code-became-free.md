@@ -315,6 +315,8 @@ To slam both escape hatches shut, `Gate.lean` runs `#assert_axioms` on our publi
 #assert_axioms VouchCore.decodeReq_encodeReq
 #assert_axioms VouchCore.decodeResp_encodeResp
 #assert_axioms VouchCore.handleReq_refused_unchanged
+#assert_axioms VouchCore.wire_approvals_safe
+#assert_axioms VouchCore.bytes_approvals_safe
 #assert_all_axioms Vouch VouchCore
 ```
 

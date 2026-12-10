@@ -141,6 +141,7 @@ theorem decodeRespList_encodeRespList (resp : WireResp) :
     have h1 : decodeString (encodeString detail) = some (detail, []) := by
       simpa using decodeString_encodeString detail []
     simp [encodeRespList, decodeRespList, h1]
+  | alreadyConfigured => rfl
 
 -- #region wire_proofs
 /-- Every `WireReq` decodes back to itself after encoding. -/
@@ -171,5 +172,89 @@ theorem handleBytes_malformed_unchanged (st : CosignerState) (raw : ByteArray)
     handleBytes st raw = (st, encodeResp (.badRequest "malformed wire request")) := by
   simp [handleBytes, hbad]
 -- #endregion wire_proofs
+
+/-! ## What leaves the co-signer over any sequence of wire commands -/
+
+/-- Once configured, no command changes the limits, and whatever is approved from here on
+keeps the whole approval history safe under them. -/
+theorem wireApprovals_safe_from (cmds : List WireReq) {st : CosignerState} {hist : List Spend}
+    (hcfg : st.configured = true) (ht : Tracks st.limits st.ledger hist)
+    (hs : Safe st.limits hist) :
+    Safe st.limits (hist ++ wireApprovals st cmds) := by
+  induction cmds generalizing st hist with
+  | nil => simpa [wireApprovals] using hs
+  | cons cmd rest ih =>
+    cases cmd with
+    | ping => simpa [wireApprovals, handleReq] using ih hcfg ht hs
+    | status => simpa [wireApprovals, handleReq] using ih hcfg ht hs
+    | configure name lim => simpa [wireApprovals, handleReq, hcfg] using ih hcfg ht hs
+    | approve req =>
+      cases h : step st.limits st.ledger req with
+      | refused why => simpa [wireApprovals, handleReq, hcfg, h] using ih hcfg ht hs
+      | approved next =>
+        obtain ⟨ht', hs'⟩ := step_approved_safe ht hs h
+        have := ih (st := { st with ledger := next }) hcfg ht' hs'
+        simpa [wireApprovals, handleReq, hcfg, h] using this
+
+/-- From a co-signer that has not been configured and has approved nothing. -/
+theorem wireApprovals_safe_fresh (cmds : List WireReq) {st : CosignerState}
+    (hun : st.configured = false) (hl : st.ledger = {}) :
+    match firstConfigured cmds with
+    | some lim => Safe lim (wireApprovals st cmds)
+    | none => wireApprovals st cmds = [] := by
+  induction cmds with
+  | nil => simp [firstConfigured, wireApprovals]
+  | cons cmd rest ih =>
+    cases cmd with
+    | ping => simpa [firstConfigured, wireApprovals, handleReq] using ih
+    | status => simpa [firstConfigured, wireApprovals, handleReq] using ih
+    | approve req => simpa [firstConfigured, wireApprovals, handleReq, hun] using ih
+    | configure name lim =>
+      have h := wireApprovals_safe_from rest
+        (st := { st with configured := true, vaultName := name, limits := lim }) (hist := [])
+        rfl (by simpa [hl] using (Vouch.Tracks.init lim))
+        ⟨fun _ h => by simp at h, List.Pairwise.nil, fun _ => Nat.zero_le _, Nat.zero_le _⟩
+      simpa [firstConfigured, wireApprovals, handleReq, hun] using h
+
+/-- Reading the reply bytes approves exactly what the decoded commands approve: frames that do
+not decode are answered `badRequest` and change nothing. -/
+theorem bytesApprovals_eq (raws : List ByteArray) (st : CosignerState) :
+    bytesApprovals st raws = wireApprovals st (raws.filterMap decodeReq) := by
+  induction raws generalizing st with
+  | nil => rfl
+  | cons raw rest ih =>
+    cases hd : decodeReq raw with
+    | none => simp [bytesApprovals, handleBytes, hd, ih]
+    | some cmd =>
+      cases cmd with
+      | approve req =>
+        simp only [bytesApprovals, handleBytes, hd, List.filterMap_cons, wireApprovals,
+          decodeResp_encodeResp]
+        cases handleReq st (.approve req) with
+        | mk st' resp => cases resp <;> simp [ih]
+      | ping => simp [bytesApprovals, handleBytes, hd, wireApprovals, ih]
+      | status => simp [bytesApprovals, handleBytes, hd, wireApprovals, ih]
+      | configure name lim => simp [bytesApprovals, handleBytes, hd, wireApprovals, ih]
+
+-- #region wire_safety
+/-- No sequence of wire commands, `configure` included, can make a freshly started co-signer
+approve spends that break `Safe` for the limits of the first `configure` it was sent: every
+window stays within that `maxPerWindow` and the lifetime total within that `maxLifetime`.
+Before any `configure`, it approves nothing at all. -/
+theorem wire_approvals_safe (cmds : List WireReq) :
+    match firstConfigured cmds with
+    | some lim => Safe lim (wireApprovals {} cmds)
+    | none => wireApprovals {} cmds = [] :=
+  wireApprovals_safe_fresh cmds rfl rfl
+
+/-- The same guarantee over raw bytes: whatever frames arrive on the socket, well-formed or
+not, the spends whose replies say `approved` stay `Safe` for the first configured limits. -/
+theorem bytes_approvals_safe (raws : List ByteArray) :
+    match firstConfigured (raws.filterMap decodeReq) with
+    | some lim => Safe lim (bytesApprovals {} raws)
+    | none => bytesApprovals {} raws = [] := by
+  rw [bytesApprovals_eq]
+  exact wire_approvals_safe _
+-- #endregion wire_safety
 
 end VouchCore

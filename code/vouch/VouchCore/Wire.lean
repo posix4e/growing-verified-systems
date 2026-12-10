@@ -35,6 +35,7 @@ inductive WireResp where
   | refused (reason : Refusal) (ledger : Ledger)
   | unconfigured
   | badRequest (detail : String)
+  | alreadyConfigured
   deriving Repr, DecidableEq
 -- #endregion wire_types
 
@@ -238,6 +239,7 @@ def encodeRespList : WireResp → List UInt8
   | .unconfigured => [21]
   | .badRequest detail =>
     22 :: encodeString detail
+  | .alreadyConfigured => [23]
 
 def encodeResp (resp : WireResp) : ByteArray :=
   ByteArray.mk (encodeRespList resp).toArray
@@ -277,6 +279,7 @@ def decodeRespList : List UInt8 → Option WireResp
     match decodeString rest with
     | some (detail, []) => some (.badRequest detail)
     | _ => none
+  | [23] => some .alreadyConfigured
   | _ => none
 
 def decodeResp (raw : ByteArray) : Option WireResp :=
@@ -317,14 +320,19 @@ def formatAuthTag (tag : Nat) : String :=
   "mac-" ++ String.ofList chars
 
 -- #region handle_bytes
-/-- Pure message handler on `CosignerState`. Unconfigured vaults and refused spends never alter the ledger. -/
+/-- Pure message handler on `CosignerState`. The first `configure` fixes the vault's limits for
+the life of the co-signer; every later one is refused. Unconfigured vaults, refused spends, and
+`configure` itself never alter the ledger. -/
 def handleReq (st : CosignerState) : WireReq → CosignerState × WireResp
   | .ping => (st, .pong)
   | .status => (st, .state st.configured st.vaultName st.limits st.ledger)
   | .configure vaultName lim =>
-    let next : CosignerState :=
-      { st with configured := true, vaultName := vaultName, limits := lim, ledger := {} }
-    (next, .state true vaultName lim {})
+    if st.configured then
+      (st, .alreadyConfigured)
+    else
+      let next : CosignerState :=
+        { st with configured := true, vaultName := vaultName, limits := lim }
+      (next, .state true vaultName lim st.ledger)
   | .approve req =>
     if !st.configured then
       (st, .unconfigured)
@@ -344,6 +352,35 @@ def handleBytes (st : CosignerState) (raw : ByteArray) : CosignerState × ByteAr
     let (st', resp) := handleReq st req
     (st', encodeResp resp)
 -- #endregion handle_bytes
+
+-- #region wire_approvals
+/-- The spends the co-signer answers with `approved` while handling `cmds` from `st`, oldest
+first. This is what leaves the co-signer, whatever mix of commands a client sends. -/
+def wireApprovals (st : CosignerState) : List WireReq → List Spend
+  | [] => []
+  | cmd :: rest =>
+    match cmd, handleReq st cmd with
+    | .approve req, (st', .approved _ _) => ⟨req.block, req.amount⟩ :: wireApprovals st' rest
+    | _, (st', _) => wireApprovals st' rest
+
+/-- The same, one layer further out: the spends whose reply bytes say `approved` while the
+co-signer handles the raw frames `raws` from `st`. -/
+def bytesApprovals (st : CosignerState) : List ByteArray → List Spend
+  | [] => []
+  | raw :: rest =>
+    match decodeReq raw, handleBytes st raw with
+    | some (.approve req), (st', out) =>
+      match decodeResp out with
+      | some (.approved _ _) => ⟨req.block, req.amount⟩ :: bytesApprovals st' rest
+      | _ => bytesApprovals st' rest
+    | _, (st', _) => bytesApprovals st' rest
+
+/-- The limits carried by the first `configure` in `cmds`, if there is one. -/
+def firstConfigured : List WireReq → Option Limits
+  | [] => none
+  | .configure _ lim :: _ => some lim
+  | _ :: rest => firstConfigured rest
+-- #endregion wire_approvals
 
 /-! ## 4-byte big-endian stream framing for TCP / vsock transports -/
 
