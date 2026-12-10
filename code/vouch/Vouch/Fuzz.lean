@@ -178,6 +178,24 @@ def runDifferentialFuzz (seed : UInt64) (streams : Nat) (malformedTrials : Nat) 
     let (reqCount, rCnt) := rng.below 20
     rng := rCnt
     for stepIdx in [0:reqCount + 12] do
+      -- About one step in six, a client sends `configure` again mid-stream, with fresh caps
+      -- and a fresh name. Both sides must refuse it byte-for-byte and keep the first policy.
+      let (reconfigure, rMode) := rng.below 6
+      rng := rMode
+      if reconfigure == 0 then
+        let (lim2, olim2, rLim) := genLimits rng
+        rng := rLim
+        let againBytes := encodeReq (.configure s!"takeover-{stepIdx}" lim2)
+        if againBytes != oracleEncodeConfigure s!"takeover-{stepIdx}" olim2 then
+          throw s!"seed={seed} stream={streamIdx} step={stepIdx}: repeat configure wire encoding differed"
+        let (cAgain, cAgainOut) := handleBytes coreSt againBytes
+        let (oAgain, oAgainOut) := oracleHandleBytes oracleSt againBytes
+        if cAgainOut != oAgainOut then
+          throw s!"seed={seed} stream={streamIdx} step={stepIdx}: repeat configure response bytes differed"
+        coreSt := cAgain
+        oracleSt := oAgain
+        totalWireChecks := totalWireChecks + 1
+
       let (req, nextCur, rReq) := genRequest rng lim curBlock
       rng := rReq
       match checkPolicyStep lim olim ledger hist req with
@@ -205,6 +223,10 @@ def runDifferentialFuzz (seed : UInt64) (streams : Nat) (malformedTrials : Nat) 
           throw s!"seed={seed} stream={streamIdx} step={stepIdx}: encodeResp round-trip drift"
       coreSt := cNext
       oracleSt := oNext
+      -- The co-signer behind the wire must still be enforcing the stream's first policy on
+      -- the ledger the policy-level run has reached, whatever was sent in between.
+      if coreSt.limits != lim || coreSt.ledger != ledger then
+        throw s!"seed={seed} stream={streamIdx} step={stepIdx}: wire co-signer drifted from the first configured policy or its ledger"
       totalWireChecks := totalWireChecks + 1
 
     -- Periodic status/ping check at end of stream.
