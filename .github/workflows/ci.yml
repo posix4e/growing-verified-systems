@@ -37,14 +37,29 @@ jobs:
             exit 1
           fi
 
-      - name: Run negative controls, TCB seam check, unit tests, and differential fuzzer
+      - name: Run negative controls, TCB seam check, and unit tests
         working-directory: code/vouch
         run: |
           set -euo pipefail
           ./negative/check.sh
           ./scripts/check-core
           ./.lake/build/bin/vouch-test
-          ./.lake/build/bin/vouch-fuzz
+
+      - name: Check that the fuzzer's seed changes what it runs
+        working-directory: code/vouch
+        run: ./scripts/check-fuzz-seed
+
+      - name: Differential fuzzer, fixed-seed regression run
+        working-directory: code/vouch
+        run: ./.lake/build/bin/vouch-fuzz
+
+      - name: Differential fuzzer, run seeded from this commit
+        working-directory: code/vouch
+        run: |
+          set -euo pipefail
+          seed="0x${GITHUB_SHA::16}"
+          echo "vouch-fuzz seed for commit ${GITHUB_SHA}: ${seed}"
+          ./.lake/build/bin/vouch-fuzz --seed "$seed"
 
       - name: Run headless wire journeys, verify SPEC.md is current, and run journey-qa
         working-directory: code/vouch

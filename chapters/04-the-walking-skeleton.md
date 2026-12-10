@@ -977,7 +977,7 @@ def checkPolicyStep (lim : Limits) (olim : OracleLimits) (l : Ledger)
     throw s!"decision mismatch on {repr req}: core={repr coreDec}, oracle={repr oracleDec}"
 ```
 
-Because `Rng` is seeded deterministically (and can be seeded from the commit SHA in CI via `--seed`), any discrepancy between `VouchCore` and `VouchOracle` prints the exact seed, stream index, and step index so you can replay it in under a second. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
+`Rng` is seeded deterministically, and CI runs the fuzzer twice: once with the built-in seed, as a fixed regression run, and once with `--seed` set to the first 16 hex digits of the commit SHA, so each commit explores different streams. Every run prints its seed, and any discrepancy between `VouchCore` and `VouchOracle` prints the seed, the command that replays it, the stream index, and the step index, so you can reproduce it in under a second. A seed that cannot be parsed is an error rather than a silent fallback to the default, and `scripts/check-fuzz-seed` checks on the built binary that different seeds give different runs. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
 
 ---
 
@@ -991,7 +991,9 @@ lake build
 ./negative/check.sh
 ./scripts/check-core
 ./.lake/build/bin/vouch-test
+./scripts/check-fuzz-seed
 ./.lake/build/bin/vouch-fuzz
+./.lake/build/bin/vouch-fuzz --seed "0x$(git rev-parse HEAD | cut -c1-16)"
 LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire --spec-out SPEC.md
 ```
 
@@ -1000,7 +1002,7 @@ In a handful of seconds on a laptop—before booting an iOS Simulator, and befor
 - `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `wire_approvals_safe`, `bytes_approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
 - `./negative/check.sh` compiles fifteen intentional cheats (`sorry`, an extra axiom, and `implemented_by`, `extern`, `unsafe`, `partial`, `opaque`, and `csimp` swaps, inside the gated namespace and one call away from it, including two aimed at an executable's `main`) and confirms the axiom gate rejects every one of them for the planted reason; hands `check-core` fourteen modules it must refuse; then plants a ledger-resetting `configure` in a copy of the wire handler and confirms the wire safety proofs reject it.
 - `./scripts/check-core` verifies, from the import graph Lean built, that `VouchCore` imports nothing outside `Init` and itself and mentions no `IO` (ready for `silo-os` in Part III), and that `VouchOracle` imports nothing outside `Init` and itself.
-- `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies.
+- `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies, once from the fixed seed and once from a seed taken from the commit.
 - `vouch-journeys --spec` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` through its walking-skeleton and fault journeys by its visible English UI labels, shuts `vouch-cosigner` down cleanly, records branch/message/capability coverage in `coverage.json`, and writes `code/vouch/SPEC.md` straight from the passing run.
 
 Compare that day-one baseline to a conventional prototype full of mocked HTTP clients and unchecked glue. We didn't slow down by months of upfront "formal modeling" in a separate specification tool, and we didn't paint ourselves into an untestable corner. Starting outside-in from an English Journey gave us honest process boundaries; keeping `VouchCore` pure gave us fast proofs and an enclave-ready `ByteArray → ByteArray` core; and adding negative controls on day one ensured none of our gates can quietly go to sleep as Vouch grows across Chapters 5 through 9.

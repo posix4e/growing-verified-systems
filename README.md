@@ -37,7 +37,7 @@ All companion code lives inside one Lean 4 Lake workspace (`code/vouch/`) partit
 | **`VouchCore`** (`VouchCore/`, `Vouch/`) | Pure rolling-window spending policy (`step`, `approvals`), LEB128 wire codec (`handleBytes`), `approvals_safe`, and `WireProofs.lean` | Transitive imports stay inside `Init` and the core; no `IO`; zero `sorry`, extra axioms, `implemented_by`, `extern`, `unsafe`, or `partial`, in the core or in anything it leads to | `scripts/check-core`, `Vouch/Gate.lean`, `negative/check.sh` |
 | **`VouchCosigner`** (`VouchCosigner/`) | ~50-line localhost TCP server (`vouch-cosigner`) framing byte slices into `VouchCore.Wire.handleBytes`, ready to lift onto `silo-os` vsock | Contains zero policy branches or parsing logic outside `handleBytes` | `vouch-journeys` (ephemeral process lifecycle), `VouchCosigner/Gate.lean` (axiom gate over everything `main` leads to) |
 | **`VouchApp`** (`VouchApp/`) | Pure-Lean `LeanNative` iOS/Mac app (`Model`, `Msg`, `update`, `cmds`, `view`) with visible-English labels, `auth` + `keychain.*` manifest (`0` Swift), and `VouchApp/Spec.lean` UI invariants | Links only declared Apple frameworks; `Cmd.cosignApprove` unreachable without `Host.biometricSucceeded` | `VouchApp/Gate.lean` (`#assert_all_axioms`), `check-no-swift`, `check-frameworks` |
-| **`VouchOracle`** (`VouchOracle/`, `Vouch/Fuzz.lean`) | Clean-room unpruned-history policy evaluator (`evalFromHistory`) and cursor-based wire codec (`oracleHandleBytes`) hammered against `VouchCore` | Imports nothing outside `Init` and itself, so it refers to no declaration of `Vouch` or `VouchCore` (an import check; it does not show the logic was written independently) | `scripts/check-core`, `vouch-fuzz` (`1,000` streams + malformed-byte checks) |
+| **`VouchOracle`** (`VouchOracle/`, `Vouch/Fuzz.lean`) | Clean-room unpruned-history policy evaluator (`evalFromHistory`) and cursor-based wire codec (`oracleHandleBytes`) hammered against `VouchCore` | Imports nothing outside `Init` and itself, so it refers to no declaration of `Vouch` or `VouchCore` (an import check; it does not show the logic was written independently) | `scripts/check-core`, `vouch-fuzz` (`1,000` streams + malformed-byte checks, once from a fixed seed and once seeded from the commit) |
 | **`VouchJourneys`** (`VouchJourneys/`, `SPEC.md`) | Four end-to-end hybrid English journeys (`vouch-journeys`) spawning and terminating real `vouch-cosigner` processes across `--wire` and iOS Simulator | Drives visible English labels only (`0` element IDs) and leaves zero stray `vouch-cosigner` processes | `vouch-journeys --spec` (`SPEC.md` diff), `ui-tests`, `journey-media`, `journey-qa` |
 
 ## Repository Layout
@@ -61,7 +61,9 @@ lake build
 ./negative/check.sh
 ./scripts/check-core
 ./.lake/build/bin/vouch-test
+./scripts/check-fuzz-seed
 ./.lake/build/bin/vouch-fuzz
+./.lake/build/bin/vouch-fuzz --seed "0x$(git rev-parse HEAD | cut -c1-16)"
 LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire --spec-out SPEC.md
 ./.lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-wire
 cd ../..
