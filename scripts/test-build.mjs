@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { extractRegion, verifyOrSyncSnippets, renderMarkdown } from './build.mjs';
+import { extractRegion, verifyOrSyncSnippets, renderMarkdown, buildDist } from './build.mjs';
 
 const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
@@ -47,6 +47,45 @@ try {
   const linked = renderMarkdown('[*GOOS*](https://example.com) and [`LeanNative`](https://example.com)');
   assert.match(linked, /<a href="https:\/\/example\.com"><em>GOOS<\/em><\/a>/);
   assert.match(linked, /<a href="https:\/\/example\.com"><code>LeanNative<\/code><\/a>/);
+
+  // 4. Standalone and inline Markdown images render cleanly and normalize ../media/ paths.
+  const figFromChapter = renderMarkdown('![Vouch `02-first-spend-approved` screenshot](../media/02-first-spend-approved.png)');
+  assert.equal(
+    figFromChapter,
+    '<figure><img src="media/02-first-spend-approved.png" alt="Vouch 02-first-spend-approved screenshot" loading="lazy"><figcaption>Vouch <code>02-first-spend-approved</code> screenshot</figcaption></figure>'
+  );
+
+  const figDirect = renderMarkdown('![Window burst refused](media/03-window-burst-refused.png)');
+  assert.equal(
+    figDirect,
+    '<figure><img src="media/03-window-burst-refused.png" alt="Window burst refused" loading="lazy"><figcaption>Window burst refused</figcaption></figure>'
+  );
+
+  const inlineImg = renderMarkdown('See ![badge](media/icon.png) next to [docs](ROADMAP.md).', {
+    mdLinkMap: new Map([['ROADMAP.md', 'roadmap.html']]),
+  });
+  assert.equal(
+    inlineImg,
+    '<p>See <img src="media/icon.png" alt="badge" loading="lazy"> next to <a href="roadmap.html">docs</a>.</p>'
+  );
+
+  // 5. buildDist copies media/ into dist/media/.
+  fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(tmpDir, 'media'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'scripts', 'style.css'), 'body{}', 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'media', 'shot.png'), 'PNG', 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'README.md'), '# Mini\n\n![Shot](media/shot.png)\n', 'utf8');
+  fs.writeFileSync(
+    path.join(tmpDir, 'book.json'),
+    JSON.stringify({ title: 'T', subtitle: 'S', project: 'P', chapters: [] }),
+    'utf8'
+  );
+  buildDist(tmpDir);
+  assert.equal(fs.readFileSync(path.join(tmpDir, 'dist', 'media', 'shot.png'), 'utf8'), 'PNG');
+  assert.match(
+    fs.readFileSync(path.join(tmpDir, 'dist', 'index.html'), 'utf8'),
+    /<figure><img src="media\/shot\.png" alt="Shot" loading="lazy"><figcaption>Shot<\/figcaption><\/figure>/
+  );
 
   console.log('test-build: negative control and renderer checks passed.');
 } finally {

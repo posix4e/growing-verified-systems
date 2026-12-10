@@ -62,7 +62,11 @@ Because `when` or `step` or `enter` are declared as `scoped syntax` inside `Lean
 
 In `code/vouch/VouchJourneys/Main.lean`, four hybrid English journeys exercise Vouch from the outside in against a real spawned `vouch-cosigner` TCP process. Together, they demonstrate our verification split from Chapter 1: universal state bounds belong in `VouchCore/Proofs.lean` and `VouchApp/Spec.lean`, while concrete user workflows, clear error diagnostics, multi-step window recovery, and honest fault recovery live in journeys.
 
-We already met Journey 1 (`walkingSkeleton`) in Chapter 4 when we stood up Vouch's walking skeleton—creating `"Alice Treasury"`, verifying Keychain storage and co-signer connectivity, and co-signing `60` sats to `"bc1q-bob"` behind Face ID. Now look at how cleanly Journeys 2, 3, and 4 read in that exact same DSL.
+We already met Journey 1 (`walkingSkeleton`) in Chapter 4 when we stood up Vouch's walking skeleton—creating `"Alice Treasury"`, verifying Keychain storage and co-signer connectivity, and co-signing `60` sats to `"bc1q-bob"` behind Face ID. Running that exact journey against the real UIKit shell on a booted iPhone Simulator captures the `02-first-spend-approved` glass screenshot below:
+
+![Real iOS Simulator checkpoint `02-first-spend-approved` from Journey 1: Alice Treasury after co-signing 60 sats to `bc1q-bob` at block 100 with MAC tag `mac-09e305b8` and `Approved spends` 1](../media/02-first-spend-approved.png)
+
+Now look at how cleanly Journeys 2, 3, and 4 read in that exact same DSL.
 
 ### Journey 2: Rolling-Window Burst Protection, Expiry, and the Lifetime Ceiling
 
@@ -134,7 +138,9 @@ def rollingWindowAndLifetime : Journey :=
         "Rolling Vault shows Refused: exceeds lifetime vault cap with Lifetime spend 290 of 350"
 ```
 
-Notice what isn't in that listing: zero `Thread.sleep` calls, zero `waitUntil` polling lambdas, zero camelCase widget IDs, and zero mocked server responses. Every `click "Approve with Face ID"` crosses the real Face ID capability and the real TCP socket to `vouch-cosigner`, and every `see "Window spend" is ...` polls the rendered `.labeled` row until the asynchronous reply settles on screen.
+Notice what isn't in that listing: zero `Thread.sleep` calls, zero `waitUntil` polling lambdas, zero camelCase widget IDs, and zero mocked server responses. Every `click "Approve with Face ID"` crosses the real Face ID capability and the real TCP socket to `vouch-cosigner`, and every `see "Window spend" is ...` polls the rendered `.labeled` row until the asynchronous reply settles on screen. Here is the real Simulator screenshot captured at checkpoint `03-window-burst-refused`:
+
+![Real iOS Simulator checkpoint `03-window-burst-refused` from Journey 2: Rolling Vault at block 12 with 2 approved spends refusing the 60-sat burst at block 19 as `Refused: exceeds rolling window cap`](../media/03-window-burst-refused.png)
 
 ### Journey 3: Policy Bouncer Refusals Leave the Ledger Untouched
 
@@ -248,7 +254,9 @@ Look closely at two techniques in `faultsFailClosed`:
 1. **Gated host-capability fault injection (`if ← headless then` + `failNext "auth"`).** In `--wire` mode (`headless == true`), the journey harness owns the simulated capability shell, so `failNext "auth"` instructs the shell to reject the very next biometric prompt as cancelled. Vouch transitions back to `.idle`, shows `"Face ID cancelled"`, keeps `Co-signer` `"Connected"` without sending a single packet over TCP (confirming operationally what `cosigner_cmd_requires_biometric` proved across all traces!), and keeps `Approved spends` at `"0"`. Gating that step with `if ← headless` lets the exact same `faultsFailClosed` definition run cleanly on a real iOS Simulator too!
 2. **Real process termination (`stopActiveCosigner`).** In the final step—running identically in `--wire` mode *and* on a booted iOS Simulator—`stopActiveCosigner` kills the real `vouch-cosigner` child process mid-session before Alice taps `"Approve with Face ID"`. Face ID succeeds on device, the TCP connection to `127.0.0.1` fails, `VouchApp.perform` posts `Host.cosignerOffline`, and the screen honestly reports `"Co-signer unreachable"` with `Window spend` still `"0 of 250"` and `Approved spends` still `"0"`.
 
-Every journey in `allJourneys` is wrapped in `withManagedCosigner` (plus a top-level `try ... finally VouchJourneys.cleanupActiveCosigner` in `main`), guaranteeing that each journey starts against a clean `vouch-cosigner` instance on an ephemeral localhost port and that zero stray server processes survive even if an assertion fails partway through.
+Every journey in `allJourneys` is wrapped in `withManagedCosigner` (plus a top-level `try ... finally VouchJourneys.cleanupActiveCosigner` in `main`), guaranteeing that each journey starts against a clean `vouch-cosigner` instance on an ephemeral localhost port and that zero stray server processes survive even if an assertion fails partway through. On the iOS Simulator, checkpoint `07-offline-cosigner-fails-closed` records the exact fail-closed screen after `stopActiveCosigner` terminates the co-signer:
+
+![Real iOS Simulator checkpoint `07-offline-cosigner-fails-closed` from Journey 4: Fail-Closed Vault after `stopActiveCosigner` kills `vouch-cosigner`, showing `Co-signer` `Unreachable`, `Status` `Co-signer unreachable`, and `Approved spends` 0](../media/07-offline-cosigner-fails-closed.png)
 
 ---
 

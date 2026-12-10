@@ -1,0 +1,60 @@
+name: Deploy Web-Book to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify snippets and build static web-book
+        run: |
+          set -euo pipefail
+          node scripts/test-build.mjs
+          node scripts/build.mjs --check
+          node scripts/build.mjs
+          if grep -n '<p>[-*1-9]' dist/*.html; then
+            echo "Found collapsed Markdown list in built HTML"
+            exit 1
+          fi
+          if grep -n '\$' dist/*.html; then
+            echo "Found unrendered dollar sign in built HTML"
+            exit 1
+          fi
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

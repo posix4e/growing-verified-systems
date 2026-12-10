@@ -10,6 +10,12 @@
       "slug": "outline"
     },
     {
+      "id": "roadmap",
+      "title": "Roadmap",
+      "file": "ROADMAP.md",
+      "slug": "roadmap"
+    },
+    {
       "id": "01",
       "title": "Chapter 1: When Code Became Free",
       "file": "chapters/01-when-code-became-free.md",

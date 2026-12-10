@@ -2,6 +2,8 @@
 
 *Journeys, Invariants, Unikernels, and Truthful CI in the Age of AI*
 
+**Read online:** [Live Web-Book](https://posix4e.github.io/growing-verified-systems/) · [Manuscript & Tooling Roadmap](ROADMAP.md) · [Interactive Binary-Secrecy + `leancov` Inspector](https://posix4e.github.io/lean-unique/inspector.html) · [Lean Uniqueness & FRO 2027 Roadmap](https://posix4e.github.io/lean-unique/roadmap.html)
+
 In 2009, [*Growing Object-Oriented Software, Guided by Tests*](http://www.growing-object-oriented-software.com/) (GOOS) taught a generation of engineers how to grow reliable systems from the outside in using walking skeletons, real acceptance tests, and fast inner unit loops.
 
 That book assumed typing code was expensive. Today, generating code is almost free—while **specifying what must never break, catching plausible lies, and minimizing what you have to trust** have become the whole job. Practices that once looked like NASA cosplay—machine-checked formal proofs, multimodal visual QA on every commit, independent zero-shared-code reference implementations, continuous differential fuzzing, and bare-metal unikernels without Linux—are now practical for a single engineer or a small team.
@@ -20,10 +22,11 @@ Every code listing in the manuscript carries a `<!-- snippet: path#region -->` a
 
 | File | Chapter / Blueprint | Focus & Verified Artifacts |
 |---|---|---|
-| `OUTLINE.md` | *Full Book Blueprint (19 Chapters + 2 Appendices)* | Five-part roadmap from outside-in `LeanNative` apps to `silo-os` unikernels, the four-approach side-channel comparison matrix, and truthful CI |
-| `chapters/01-when-code-became-free.md` | *Chapter 1: When Code Became Free* | Why cheap code inverts GOOS's economics, the Three Loops, Vouch's sliding-window `Policy.lean`, `approvals_safe` over observable outputs, and `#assert_all_axioms` + `negative/check.sh` |
-| `chapters/04-the-walking-skeleton.md` | *Chapter 4: The Walking Skeleton* | Day-one vertical slice across all five TCB seams: LEB128 wire codec + round-trip proofs, 50-line `vouch-cosigner` TCP process, zero-Swift `VouchApp` + `Spec` / `CmdSpec` Face ID theorems, and `VouchOracle` + `vouch-fuzz` |
-| `chapters/07-typed-journeys-and-journey-qa.md` | *Chapter 7: English Journeys and Journey QA* | VoiceOver visible-English selectors, hybrid inline English + Visible-English Lean 4 `do`-DSL, fail-closed fault injection (`failNext "auth"`, killing `vouch-cosigner`), `--spec` `SPEC.md` generation, and multimodal `journey-qa` with its sabotaged negative control |
+| [`OUTLINE.md`](OUTLINE.md) | *Full Book Blueprint (19 Chapters + 2 Appendices)* | Five-part roadmap from outside-in `LeanNative` apps to `silo-os` unikernels, the four-approach side-channel comparison matrix, and truthful CI |
+| [`ROADMAP.md`](ROADMAP.md) | *Manuscript Status & Companion Tooling Roadmap* | Status table for all 19 chapters + 2 appendices (including PR #2 Ch. 15 reconciliation) plus horizons for `LeanNative` PR #112, `lean-unique` FRO 2027 alignment, interactive workbench preview, and `winnow-lean#157` |
+| [`chapters/01-when-code-became-free.md`](chapters/01-when-code-became-free.md) | *Chapter 1: When Code Became Free* | Why cheap code inverts GOOS's economics, the Three Loops, Vouch's sliding-window `Policy.lean`, `approvals_safe` over observable outputs, and `#assert_all_axioms` + `negative/check.sh` |
+| [`chapters/04-the-walking-skeleton.md`](chapters/04-the-walking-skeleton.md) | *Chapter 4: The Walking Skeleton* | Day-one vertical slice across all five TCB seams: LEB128 wire codec + round-trip proofs, 50-line `vouch-cosigner` TCP process, zero-Swift `VouchApp` + `Spec` / `CmdSpec` Face ID theorems, and `VouchOracle` + `vouch-fuzz` |
+| [`chapters/07-typed-journeys-and-journey-qa.md`](chapters/07-typed-journeys-and-journey-qa.md) | *Chapter 7: English Journeys and Journey QA* | VoiceOver visible-English selectors, hybrid inline English + Visible-English Lean 4 `do`-DSL, fail-closed fault injection (`failNext "auth"`, killing `vouch-cosigner`), `--spec` `SPEC.md` generation, real iOS Simulator glass screenshots, and multimodal `journey-qa` with its sabotaged negative control |
 
 ## Vouch's Five TCB Seams (`code/vouch/`)
 
@@ -41,10 +44,12 @@ All companion code lives inside one Lean 4 Lake workspace (`code/vouch/`) partit
 
 - `chapters/` — Drafted manuscript chapters in Markdown with byte-for-byte snippet anchors into `code/vouch/`.
 - `OUTLINE.md` — Complete 19-chapter and 2-appendix book blueprint.
+- `ROADMAP.md` — Canonical manuscript status table and companion tooling horizons (`LeanNative` PR #112, `lean-unique` roadmap & inspector, `winnow-lean#157`).
+- `media/` — Real Vouch iOS Simulator checkpoint PNGs embedded in Chapter 7 and copied into `dist/media/`.
 - `book.json` — Book metadata and chapter navigation manifest consumed by `scripts/build.mjs`.
 - `code/vouch/` — Unified Lean 4 companion workspace (`VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, `VouchJourneys`), `SPEC.md` living specification, `scripts/check-core`, and `negative/check.sh`.
 - `scripts/` — Zero-dependency static web-book builder (`build.mjs`), byte-for-byte snippet drift verifier (`--check` / `--sync`), mutation negative-control test (`test-build.mjs`), and print-ready stylesheet (`style.css`).
-- `.github/workflows/ci.yml` — Truthful CI pipeline checking Lean proofs, `sorry` freedom, negative controls, TCB seam isolation, unit tests, differential fuzzing, headless wire journeys, `SPEC.md` freshness, `journey-qa` (with its sabotaged negative control), snippet drift, and the built web-book.
+- `.github/workflows/ci.yml` & `.github/workflows/pages.yml` — Truthful CI pipeline (checking Lean proofs, `sorry` freedom, negative controls, TCB seam isolation, unit tests, differential fuzzing, headless wire journeys, `SPEC.md` freshness, `journey-qa` with its sabotaged negative control, and snippet drift) plus automated GitHub Pages deployment to `https://posix4e.github.io/growing-verified-systems/`.
 
 ## Verify and Build
 
@@ -71,7 +76,7 @@ APP_DIR=code/vouch APP_ROOT=VouchApp SCHEME=Vouch \
   code/vouch/.lake/packages/leannative/framework/native/ci/build-ios Debug iossim
 APP_DIR=code/vouch APP_ROOT=VouchApp SCHEME=Vouch \
   UI_PREPARED=1 UI_OUT=/tmp/vouch-sim-ui \
-  UI_JOURNEY="$PWD/code/vouch/.lake/build/bin/vouch-journeys" \
+  UI_JOURNEY="`pwd`/code/vouch/.lake/build/bin/vouch-journeys" \
   code/vouch/.lake/packages/leannative/framework/native/ci/ui-tests
 code/vouch/.lake/packages/leannative/framework/native/ci/journey-media /tmp/vouch-sim-ui /tmp/vouch-sim-media
 code/vouch/.lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-sim-ui \

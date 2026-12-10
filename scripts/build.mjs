@@ -190,13 +190,36 @@ export function verifyBook(rootDir = DEFAULT_ROOT, { sync = false } = {}) {
   return { book, totalSnippets, errors: allErrors, syncedFiles };
 }
 
+function normalizeMediaSrc(src) {
+  const trimmed = src.trim();
+  if (/^(?:\.\.\/)+media\//.test(trimmed)) {
+    return trimmed.replace(/^(?:\.\.\/)+/, '');
+  }
+  if (trimmed.startsWith('./media/')) {
+    return trimmed.slice(2);
+  }
+  return trimmed;
+}
+
+function rewriteHref(href, mdLinkMap) {
+  if (!mdLinkMap) return href;
+  const trimmed = href.trim();
+  if (/^(?:https?:|mailto:|#)/i.test(trimmed)) return trimmed;
+  const hashIdx = trimmed.indexOf('#');
+  const rawPath = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const hash = hashIdx === -1 ? '' : trimmed.slice(hashIdx);
+  const normalized = rawPath.replace(/^(?:\.\.?\/)+/, '');
+  const mapped = mdLinkMap.get(rawPath) ?? mdLinkMap.get(normalized);
+  return mapped ? `${mapped}${hash}` : trimmed;
+}
+
 function formatEmphasis(escaped) {
   return escaped
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
 }
 
-function renderInline(text) {
+function renderInline(text, options = {}) {
   const codeSpans = [];
   let tokenized = text.replace(/`([^`]+)`/g, (_, code) => {
     const idx = codeSpans.length;
@@ -204,16 +227,26 @@ function renderInline(text) {
     return `\u0000CODE${idx}\u0000`;
   });
 
+  const images = [];
+  tokenized = tokenized.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => {
+    const idx = images.length;
+    const resolvedSrc = normalizeMediaSrc(src);
+    images.push(`<img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(alt)}" loading="lazy">`);
+    return `\u0000IMG${idx}\u0000`;
+  });
+
   const links = [];
   tokenized = tokenized.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
     const idx = links.length;
-    links.push(`<a href="${escapeHtml(href)}">${formatEmphasis(escapeHtml(label))}</a>`);
+    const resolvedHref = rewriteHref(href, options.mdLinkMap);
+    links.push(`<a href="${escapeHtml(resolvedHref)}">${formatEmphasis(escapeHtml(label))}</a>`);
     return `\u0000LINK${idx}\u0000`;
   });
 
   let escaped = formatEmphasis(escapeHtml(tokenized));
 
   escaped = escaped.replace(/\u0000LINK(\d+)\u0000/g, (_, idx) => links[Number(idx)]);
+  escaped = escaped.replace(/\u0000IMG(\d+)\u0000/g, (_, idx) => images[Number(idx)]);
   escaped = escaped.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)]);
   return escaped;
 }
@@ -227,7 +260,16 @@ function splitTableRow(line) {
   return trimmed.split('|').map((cell) => cell.trim());
 }
 
-export function renderMarkdown(md) {
+const STANDALONE_IMAGE_RE = /^!\[([^\]]*)\]\(([^)]+)\)$/;
+
+function renderFigure(alt, src, options = {}) {
+  const resolvedSrc = normalizeMediaSrc(src);
+  const plainAlt = alt.replace(/`([^`]+)`/g, '$1').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');
+  const caption = alt.trim() ? `<figcaption>${renderInline(alt, options)}</figcaption>` : '';
+  return `<figure><img src="${escapeHtml(resolvedSrc)}" alt="${escapeHtml(plainAlt)}" loading="lazy">${caption}</figure>`;
+}
+
+export function renderMarkdown(md, options = {}) {
   const lines = md.replace(/\r\n/g, '\n').split('\n');
   const html = [];
   let i = 0;
@@ -259,7 +301,7 @@ export function renderMarkdown(md) {
       const level = headingMatch[1].length;
       const content = headingMatch[2].trim();
       const id = slugify(content);
-      html.push(`<h${level} id="${id}">${renderInline(content)}</h${level}>`);
+      html.push(`<h${level} id="${id}">${renderInline(content, options)}</h${level}>`);
       i++;
       continue;
     }
@@ -270,13 +312,28 @@ export function renderMarkdown(md) {
       continue;
     }
 
+    if (STANDALONE_IMAGE_RE.test(line.trim())) {
+      const figures = [];
+      while (i < lines.length && STANDALONE_IMAGE_RE.test(lines[i].trim())) {
+        const [, alt, src] = lines[i].trim().match(STANDALONE_IMAGE_RE);
+        figures.push(renderFigure(alt, src, options));
+        i++;
+      }
+      if (figures.length === 1) {
+        html.push(figures[0]);
+      } else {
+        html.push(`<div class="figure-row">${figures.join('')}</div>`);
+      }
+      continue;
+    }
+
     if (line.startsWith('>')) {
       const quoteLines = [];
       while (i < lines.length && lines[i].startsWith('>')) {
         quoteLines.push(lines[i].replace(/^>\s?/, ''));
         i++;
       }
-      html.push(`<blockquote>${renderMarkdown(quoteLines.join('\n'))}</blockquote>`);
+      html.push(`<blockquote>${renderMarkdown(quoteLines.join('\n'), options)}</blockquote>`);
       continue;
     }
 
@@ -288,9 +345,9 @@ export function renderMarkdown(md) {
         rows.push(splitTableRow(lines[i]));
         i++;
       }
-      const ths = headers.map((h) => `<th>${renderInline(h)}</th>`).join('');
+      const ths = headers.map((h) => `<th>${renderInline(h, options)}</th>`).join('');
       const trs = rows
-        .map((r) => `<tr>${r.map((c) => `<td>${renderInline(c)}</td>`).join('')}</tr>`)
+        .map((r) => `<tr>${r.map((c) => `<td>${renderInline(c, options)}</td>`).join('')}</tr>`)
         .join('');
       html.push(`<table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table>`);
       continue;
@@ -305,7 +362,7 @@ export function renderMarkdown(md) {
           itemLines.push(lines[i].trim());
           i++;
         }
-        items.push(`<li>${renderInline(itemLines.join(' '))}</li>`);
+        items.push(`<li>${renderInline(itemLines.join(' '), options)}</li>`);
       }
       html.push(`<ul>${items.join('')}</ul>`);
       continue;
@@ -320,7 +377,7 @@ export function renderMarkdown(md) {
           itemLines.push(lines[i].trim());
           i++;
         }
-        items.push(`<li>${renderInline(itemLines.join(' '))}</li>`);
+        items.push(`<li>${renderInline(itemLines.join(' '), options)}</li>`);
       }
       html.push(`<ol>${items.join('')}</ol>`);
       continue;
@@ -334,6 +391,7 @@ export function renderMarkdown(md) {
       !/^#{1,4}\s+/.test(lines[i]) &&
       !lines[i].startsWith('>') &&
       !/^---+$/.test(lines[i].trim()) &&
+      !STANDALONE_IMAGE_RE.test(lines[i].trim()) &&
       !/^[-*]\s+/.test(lines[i]) &&
       !/^\d+\.\s+/.test(lines[i]) &&
       !/^<!--.*-->$/.test(lines[i].trim()) &&
@@ -342,7 +400,7 @@ export function renderMarkdown(md) {
       para.push(lines[i].trim());
       i++;
     }
-    html.push(`<p>${renderInline(para.join(' '))}</p>`);
+    html.push(`<p>${renderInline(para.join(' '), options)}</p>`);
   }
 
   return html.join('\n');
@@ -404,6 +462,19 @@ export function buildDist(rootDir = DEFAULT_ROOT) {
   fs.mkdirSync(distDir, { recursive: true });
   fs.copyFileSync(path.join(rootDir, 'scripts', 'style.css'), path.join(distDir, 'style.css'));
 
+  const mediaDir = path.join(rootDir, 'media');
+  const distMediaDir = path.join(distDir, 'media');
+  if (fs.existsSync(mediaDir)) {
+    fs.rmSync(distMediaDir, { recursive: true, force: true });
+    fs.cpSync(mediaDir, distMediaDir, { recursive: true });
+  }
+
+  const mdLinkMap = new Map([['README.md', 'index.html']]);
+  for (const ch of book.chapters) {
+    mdLinkMap.set(ch.file, `${ch.slug}.html`);
+  }
+  const renderOpts = { mdLinkMap };
+
   const pages = [
     { slug: 'index', title: 'Home' },
     ...book.chapters.map((c) => ({ slug: c.slug, title: c.title })),
@@ -412,7 +483,7 @@ export function buildDist(rootDir = DEFAULT_ROOT) {
   const readmeMd = fs.readFileSync(path.join(rootDir, 'README.md'), 'utf8');
   const landingBody = `
     <span class="pill">Companion Code Verified &middot; ${check.totalSnippets} Snippet(s) Checked</span>
-    ${renderMarkdown(readmeMd)}
+    ${renderMarkdown(readmeMd, renderOpts)}
     <h2>Chapters</h2>
     <ul>
       ${book.chapters.map((c) => `<li><a href="${c.slug}.html">${escapeHtml(c.title)}</a></li>`).join('\n')}
@@ -442,7 +513,7 @@ export function buildDist(rootDir = DEFAULT_ROOT) {
         book,
         activeSlug: ch.slug,
         title: ch.title,
-        bodyHtml: renderMarkdown(md),
+        bodyHtml: renderMarkdown(md, renderOpts),
         prev: pages[pageIdx - 1] ?? null,
         next: pages[pageIdx + 1] ?? null,
       }),

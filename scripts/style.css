@@ -214,6 +214,50 @@ hr {
   margin: 2.2rem 0;
 }
 
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+figure {
+  margin: 1.8rem auto;
+  text-align: center;
+}
+
+figure img {
+  display: block;
+  margin: 0 auto;
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  border-radius: 26px;
+  border: 1px solid var(--rule);
+  box-shadow: 0 14px 34px rgba(24, 22, 18, 0.14), 0 3px 10px rgba(24, 22, 18, 0.08);
+  background: #fff;
+}
+
+figcaption {
+  margin: 0.75rem auto 0;
+  max-width: 52ch;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.figure-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1.5rem;
+  margin: 1.8rem 0;
+}
+
+.figure-row figure {
+  margin: 0;
+  flex: 0 1 300px;
+}
+
 .chapter-nav {
   display: flex;
   justify-content: space-between;
@@ -275,8 +319,13 @@ hr {
   .content {
     max-width: none;
   }
-  pre, blockquote, table {
+  pre, blockquote, table, figure {
     break-inside: avoid;
+  }
+  figure img {
+    max-width: 240px;
+    box-shadow: none;
+    border: 1px solid #bbb;
   }
   a {
     color: inherit;

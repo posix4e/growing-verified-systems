@@ -1,0 +1,75 @@
+# Roadmap: Manuscript & Companion Stack
+
+*Growing Verified Systems, Guided by Proofs* is developed alongside a compiling, proof-gated companion codebase (**Vouch**, in `code/vouch/`) and the open-source Lean 4 systems tooling underneath it. Every drafted chapter is anchored byte-for-byte to compiling code (`node scripts/build.mjs --check`) and verified in CI before publication.
+
+---
+
+## Manuscript Status (19 Chapters + 2 Appendices)
+
+Every chapter below maps directly to the full blueprint in [OUTLINE.md](OUTLINE.md) and to concrete companion milestones in `code/vouch/`.
+
+| Ch. / App. | Title | Status | Companion Code & Verification Milestones |
+|---|---|---|---|
+| **Part I** | **The New Economics of Correctness** | | |
+| [Ch. 1](chapters/01-when-code-became-free.md) | When Code Became Free | **Drafted & Snippet-Verified** | `VouchCore` rolling-window `Policy.lean`, `approvals_safe` over observable outputs, `#assert_all_axioms` (`Vouch/Gate.lean`), `negative/check.sh`, and `scripts/test-build.mjs` |
+| Ch. 2 | The Three Loops: Journeys, Invariants, and Gates | Planned | Map the three verification loops across the five compiled seams (`VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, `VouchJourneys`) and CI targets |
+| Ch. 3 | Shrink the Trusted Computing Base First | Planned | Walk through `scripts/check-core` import-closure enforcement, `check-no-swift`, and `check-frameworks` capability boundaries |
+| **Part II** | **Growing the iOS App End to End (`Vouch` on LeanNative)** | | |
+| [Ch. 4](chapters/04-the-walking-skeleton.md) | The Walking Skeleton | **Drafted & Snippet-Verified** | Day-one vertical slice across all five seams: LEB128 `VouchCore/Wire.lean` + `WireProofs.lean`, 50-line `vouch-cosigner` TCP process, zero-Swift `VouchApp` + `VouchApp/Spec.lean` (`cosigner_cmd_requires_biometric`), and `VouchOracle` + `vouch-fuzz` |
+| Ch. 5 | One Model, Native Glass: The LeanNative App | Planned | Expand `VouchApp` screens (policy editor, signing review, history, refusal diagnostics) behind VoiceOver visible-English labels, `auth` + `keychain` manifest, and `check-frameworks` |
+| Ch. 6 | Proving What Must Never Break | Planned | Deep dive into `LeanNative.Spec` / `CmdSpec` (`Html.advertises_iff`, `Spec.reachable_inv`, `CmdSpec.trace_origin`), `VouchApp/Gate.lean`, and closing proof escape hatches |
+| [Ch. 7](chapters/07-typed-journeys-and-journey-qa.md) | English Journeys and Journey QA | **Drafted & Snippet-Verified** | Four hybrid Visible-English journeys (`VouchJourneys/Main.lean`), `code/vouch/SPEC.md` (`--spec` diff), real iOS Simulator glass PNGs + MP4 video, and three-way `journey-qa` with mandatory sabotaged negative controls |
+| Ch. 8 | Pretty Tests, Coverage, and CRAP | Planned | Wire [`leancov`](https://github.com/LeanNative/leancov) source-level branch coverage, McCabe & Cognitive CRAP `--changed` threshold gates, and AST-guided mutation testing on `VouchCore` and `VouchApp` |
+| Ch. 9 | Zero-Shared-Code Oracles and Fuzzing | Planned | Extend `VouchOracle` + `vouch-fuzz` with coverage-guided fuzzing, delta-debugging minimization, commit-SHA-seeded CI runs, and persistent corpus regression replay |
+| **Part III** | **Shrinking the Server into a Unikernel (`Vouch` on `silo-os`)** | | |
+| Ch. 10 | Deleting the Operating System | Planned | Lift `VouchCore.Wire.handleBytes` untouched onto a bare-metal [`silo-os`](https://github.com/posix4e/silo-os) unikernel (`build-bare`), deleting Linux, libc, and POSIX sockets beneath `vouch-cosigner` |
+| Ch. 11 | Drivers Against a Lying Machine | Planned | Add adversarial lying-device virtio-mmio/vsock tests, bounded-connection proofs, `Mini/` allocator/number proofs + `fuzz-alloc` interpreter-vs-C differential fuzzer, and QEMU `check-protection` |
+| Ch. 12 | Remote Attestation and Measuring What Ships | Planned | Build reproducible `.bzImage` / `.eif` / TDX images with PCR measurements, answer `attest(nonce)` via `/dev/nsm`, and verify certificate chain, nonce, PCRs, and key binding offline inside `VouchApp` |
+| Ch. 13 | Beyond Enclaves: Bare-Metal Devices and Physical Proof | Planned | Case studies across bare-metal phone signers and multi-cloud [`Proof of Geography`](https://github.com/jperla/proof-of-geography) TDX/Nitro anchors, plus `THREAT_MODEL.md` and `RISK.md` boundary audits |
+| **Part IV** | **Formal Methods Against Side Channels** | | |
+| Ch. 14 | Upgrading to Ed25519: Clean Spec vs. Constant-Time Code | Planned | Replace Vouch's HMAC-SHA256 tag stub with clean-room Ed25519 `Spec` and branchless machine-word `Ct`, prove `Ct = Spec` functional equivalence, wire `verify` into `VouchApp`, and delete the unproved fast path |
+| Ch. 15 | Four Approaches Against Timing Leaks and Secret Residue | **Parked in [PR #2](https://github.com/posix4e/growing-verified-systems/pull/2) (reconciling 4-way matrix)** | Reconcile PR #2 (`chapters/15-five-layers-against-secret-leaks.md` + 307-theorem `VouchSecrecy`) with the canonical 4-way matrix: Pure Lean (`@[secret]`/`@*` + `Mini/Constant`), `Lean → C → Asm → Lean` post-link binary lifting, dynamic Valgrind `CtCheck` + silicon `dudect` with mandatory `leak` controls, and manual C/asm barriers |
+| **Part V** | **Making CI Actually Good** | | |
+| Ch. 16 | Truthful CI: Negative Controls and Tamper-Evident Evidence | Planned | Add `test-mode-check` (Release ignores `E2E`, Debug obeys), SHA-256 `export-evidence --require-passed` provenance manifests, and commit-SHA-pinned reusable workflows |
+| Ch. 17 | Fast, Cheap, Honest Pipelines | Planned | Parallel `lean` / `app` / `release` / sharded-journey pipeline, separate `xcodebuild` from booted Simulators, 30-second heartbeats, stitched multi-shard video, and `0.0.<PR>` TestFlight preview train |
+| Ch. 18 | Running Real Hardware and Enclaves in CI | Planned | Self-hosted macOS KVM runners and QEMU-emulated Nitro enclaves (`--enclave` over `vhost-vsock`) with strict fork-PR isolation onto hosted runners and pre-flight host diagnostics |
+| Ch. 19 | Directing AI Agents Inside a Verified Harness | Planned | End-to-end postmortem walkthrough of real shortcuts caught automatically by `#assert_all_axioms`, `scripts/check-core`, Cognitive CRAP, `vouch-fuzz`, and `journey-qa` |
+| **Appendices** | | | |
+| App. A | Just Enough Lean 4 in 15 Minutes | Planned | Compact reader's guide to inductive types, structures, `Prop` vs. `Bool`, `omega`/`simp`/`cases`/`induction`, and reading theorem signatures without mathlib |
+| App. B | The Verification Checklist: Day 1 to Release | Planned | Day-1, pre-merge, and pre-release checklists for apps, unikernels, cryptography, and CI, plus the 4-way secret-handling assurance decision matrix |
+
+---
+
+## Companion Tooling Horizons
+
+The manuscript tracks active work across the Lean 4 companion stack. Each horizon below links to live branches, open PRs, and published interactive artifacts.
+
+### 1. `LeanNative` Visible-English Journeys & Multimodal `journey-qa` ([PR #112](https://github.com/LeanNative/leannative/pull/112))
+
+- Brings VoiceOver visible-English selectors (`Find.{field, toggle, picker, labeled}`), the hybrid inline English + Visible-English `do`-DSL (`LeanNative.Journey.English`), `--spec` living specification generation, and three-way `journey-qa` with mandatory sabotaged negative controls into `LeanNative`.
+- Companion documentation on the PR branch: [`docs/JOURNEYS.md`](https://github.com/LeanNative/leannative/blob/english-journeys-and-qa/docs/JOURNEYS.md) and [`ROADMAP.md`](https://github.com/LeanNative/leannative/blob/english-journeys-and-qa/ROADMAP.md).
+- Next milestones: pixel-level visual negative controls in `journey-qa`, standalone post-link binary measurement (`Lean → C → Asm → Lean` on shipped iOS ARM64 Mach-O and enclave ELF binaries via `.secret.json`), and a native Mac Catalyst developer workbench unifying `leancov` and binary-secrecy inspection.
+
+### 2. Compile-Time Uniqueness (`@*`), `@[secret]` Zeroization, & Lean FRO 2027 Alignment ([`lean-unique` Roadmap](https://posix4e.github.io/lean-unique/roadmap.html))
+
+- Tracks the [`posix4e/lean4` `secret-v1`](https://github.com/posix4e/lean4/tree/secret-v1) compiler prototype (`@[secret]` + `@*` compile-time uniqueness + `@&` borrows + DSE-resistant `lean_wipe_free_ctor` and register scrubbing, documented at [`secret.html`](https://posix4e.github.io/lean-unique/secret.html)).
+- Aligns directly with the [Lean FRO Year 4 – Part 1 Roadmap](https://lean-lang.org/fro/roadmap/y4-1/) (uniqueness annotations and stack-allocated objects slated for implementation in early 2027), showing why deterministic in-place secret zeroization gives uniqueness and stack allocation a security capability that CPU branch prediction cannot substitute for.
+
+### 3. Interactive Binary-Secrecy + `leancov` Workbench Preview ([`lean-unique` Inspector](https://posix4e.github.io/lean-unique/inspector.html))
+
+- Self-contained interactive preview uniting Lean 4 source (`@[secret]`/`@*` annotations and `leancov` branch/CRAP badges), `stage0`-vs-`stage1` emitted C diffs, and a steppable lifted x86-64 `Lprog` instruction scrubber with live register taint (`Pub`/`Sec`/`ObjPtr`/`Cleared`) and `%rsp` stack-frame + heap-payload heatmaps.
+- Demonstrates the live `LeanNative.Spec` truthfulness invariant (`secret_badge_positive_iff`) proving that a green workbench badge requires clean lifted secrecy, passing negative controls, bounded `dudect` statistics, full branch coverage, and zero surviving mutants.
+
+### 4. Post-Link `Lean → C → Asm → Lean` Secrecy & `SecpCt` Hardening ([`winnow-lean#157`](https://github.com/winnowwallet/winnow-lean/issues/157))
+
+- Tracks closing x86-64 stack-spill residue, mask value barriers, and explicit secret zeroization across `SecpCt` on the [`asm-lift-secpct` `LeanAsm`](https://github.com/winnowwallet/winnow-lean/tree/asm-lift-secpct/LeanAsm) study (`PAPER.md`, `SECRET_RFC.md`, `BLOG.md`), backed by the `0xF0` `lock`-prefix lifter extension in [`posix4e/machine-checked`](https://github.com/posix4e/machine-checked/tree/x86-lock-prefix).
+- Feeds directly into Part IV (Chapters 14–15) and the PR #2 reconciliation of `VouchSecrecy` proofs with the four-approach matrix.
+
+---
+
+## Sequencing From Here
+
+1. **Finish Part II (`Vouch` on `LeanNative`)** — Draft Chapters 5, 6, 8, and 9 alongside `leancov` CRAP/mutation gates and corpus-backed `vouch-fuzz`, then fill in Part I framing chapters (Chapters 2–3).
+2. **Lift `VouchCore.Wire.handleBytes` onto `silo-os` (Part III, Chapters 10–13)** — Port the 50-line co-signer transport onto bare metal, add lying-device driver suites, and verify Nitro/TDX remote attestation inside `VouchApp`.
+3. **Upgrade Cryptography & Land Chapter 15 (Part IV, Chapters 14–15)** — Swap the HMAC-SHA256 stub for proved `Ct = Spec` Ed25519 and merge the reconciled PR #2 four-approach side-channel and secret-residue chapter once `winnow-lean#157` and `stage1` `@[secret]` stabilize.
+4. **Harden CI & Close the Loop (Part V, Chapters 16–19 & Appendices A–B)** — Ship `test-mode-check`, SHA-256 `export-evidence`, sharded Simulator + QEMU `--enclave` pipelines, and the complete Day-1 to Release checklist.
