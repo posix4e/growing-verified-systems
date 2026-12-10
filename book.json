@@ -14,6 +14,12 @@
       "title": "Chapter 1: When Code Became Free",
       "file": "chapters/01-when-code-became-free.md",
       "slug": "01-when-code-became-free"
+    },
+    {
+      "id": "15",
+      "title": "Chapter 15: Five Layers Against Secret Leaks",
+      "file": "chapters/15-five-layers-against-secret-leaks.md",
+      "slug": "15-five-layers-against-secret-leaks"
     }
   ]
 }

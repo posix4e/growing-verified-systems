@@ -1,7 +1,7 @@
 # Book Outline: *Growing Verified Systems, Guided by Proofs*
 
 **Subtitle:** *Journeys, Invariants, Unikernels, and Truthful CI in the Age of AI*
-**Worked-Example System:** **Vouch** — a policy-enforced co-signing vault that starts as a LeanNative iOS app talking to a hosted policy server, then shrinks that server into a `silo-os` unikernel with constant-time Ed25519 signing proved equal to its specification, a static taint check on the runtime's secret-handling functions, a Valgrind check of the compiled signer, remote attestation, and truthful CI.
+**Worked-Example System:** **Vouch** — a policy-enforced co-signing vault that starts as a LeanNative iOS app talking to a hosted policy server, then shrinks that server into a `silo-os` unikernel with constant-time signing proved equal to its specification, compiler-checked `@[secret]` and `@*` unique-ownership contracts, post-link binary lifting and stack-residue checks, Valgrind and silicon timing gates with negative controls, remote attestation, and truthful CI.
 
 ---
 
@@ -74,7 +74,7 @@
 
 ### Chapter 10: Deleting the Operating System
 - **Core Idea:** Replace Vouch's hosted policy server (OS, libc, runtime, HTTP stack, package dependencies) with a `silo-os` Lean unikernel: a pure `ByteArray → ByteArray` service where every host byte is parsed in Lean, and the minimal runtime replaces hand-written C with `Mini/`—a small typed language embedded as Lean data.
-- **What We Build / Prove in Vouch:** Port Vouch's co-signer service unchanged onto `silo-os`, inspect the boot stub and minimal runtime boundary, and measure the reduction in compiled image size and attack surface.
+- **What We Build / Prove in Vouch:** Port Vouch's co-signer service unchanged onto `silo-os`, inspect the boot stub and minimal runtime boundary, enforce zero-copy buffer ownership and off-heap region lending at compile time with `@*` uniqueness (`uniqueness-v2`) and `@&` borrows, and measure the reduction in compiled image size and attack surface.
 - **Gates & Verification Added:** Unikernel build check (`build-bare`), image-contents audit, and identical `sim-test` behavior across hosted and minimal runtimes.
 - **Key Takeaways:** If your service is a pure function `ByteArray → ByteArray`, switching from a Linux container to a bare-metal enclave requires changing only the thin platform shell.
 
@@ -85,7 +85,7 @@
 - **Key Takeaways:** Differential fuzzing `Mini/`'s formal interpreter against compiled C tests your C compiler against your Lean proofs on every input the fuzzer reaches. It is evidence about the compiler, not a proof.
 
 ### Chapter 12: Remote Attestation and Measuring What Ships
-- **Core Idea:** An enclave is only trustworthy if the client verifies *what exact code* is running inside it. Build reproducible `.bzImage` / `.eif` / TDX images whose pinned dependencies and boot command line enter the cryptographic measurements (PCRs), and verify the attestation document inside Vouch's iOS app before trusting the co-signer.
+- **Core Idea:** An enclave is only trustworthy if the client verifies *what exact code* is running inside it. Build reproducible `.bzImage` / `.eif` / TDX images whose pinned dependencies and boot command line enter the cryptographic measurements (PCRs), guard against the subtle compiler pitfalls that shift binary hashes (cross-host `-O3 -fPIC` versus `-O2` codegen drift, `$HOME` paths embedded by non-`NDEBUG` header assertions, and missing `-DNDEBUG` flags doubling instruction counts and triggering machine outlining), and verify the attestation document inside Vouch's iOS app before trusting the co-signer.
 - **What We Build / Prove in Vouch:** Have Vouch's unikernel answer `attest(nonce)` via the Nitro Secure Module (`/dev/nsm`), and have the LeanNative iOS client verify the certificate chain, nonce, PCRs, and public key binding offline.
 - **Gates & Verification Added:** Reproducible measurement verification and end-to-end attestation journey against QEMU-emulated Nitro enclave.
 - **Key Takeaways:** Pinning inputs in the build manifest turns a git commit into a cryptographic measurement a user's phone can verify.
@@ -106,14 +106,16 @@
 - **Gates & Verification Added:** Spec-vs-CT differential fuzzer + equivalence proof gate + signature self-check before a signature leaves the signer.
 - **Key Takeaways:** Proving constant-time code equal to a textbook spec gives you confidence in both correctness and simplicity without maintaining two production paths.
 
-### Chapter 15: Three Layers Against Timing Leaks
-- **Core Idea:** Timing side channels survive careless abstractions and optimizing compilers, and whether a secret shows in the timing is a property of compiled code on a particular chip. Nothing here proves it. Three layers each cover something the others cannot:
-  1. **Functional Equivalence (a proof):** Prove CT matches Spec for every input. This says the branchless code computes the right answer, and nothing about how long it takes.
-  2. **Static Secret-Taint Check (a check of the source, for the runtime's secret-handling functions):** The functions the minimal runtime writes in `Mini/` to compare and to choose on secrets are checked as IR (`Mini/Constant.lean`) *before* C is printed, rejecting secret-dependent branches, loop conditions, memory addresses, array indices, divisions, and any call. It covers every path, but it is a check with no soundness theorem yet, and it does not cover the curve code, which is ordinary Lean held to a discipline in the source (secrets only in machine words, never a `Nat`, choices by mask). The boot stub also turns on Intel's data-operand-independent timing mode (DOITM) where the processor offers it.
-  3. **Compiled Binary Check + Negative Control (a test of one build):** Run the minimal-runtime binary under Valgrind (`CtCheck`) marking keys/nonces undefined—and run a mandatory `leak` subcommand that *must* fail to show Valgrind is actually watching. This is evidence about one compiler and one architecture, to be repeated for each build that ships.
-- **What We Build / Prove in Vouch:** Run the static taint check on the runtime's constant-time compare and select, build `ct-check-min`, run Valgrind across N randomized keys/nonces, and verify the `leak` negative control fails with exit code 9.
-- **Gates & Verification Added:** Static taint check gate + Valgrind `ct-check-min` + negative-control `ct-check-min leak` gate in CI.
-- **Key Takeaways:** Never trust a side-channel check that has never failed on an intentional leak, and never call a check of one binary a proof.
+### Chapter 15: Five Layers Against Secret Leaks
+- **Core Idea:** Side channels and secret memory residue survive clean mathematical abstractions and optimizing compilers alike. Proving that branchless Lean code equals its textbook specification closes the math gap and says nothing about what Lean's LCNF passes, reference-counted allocator, or Clang `-O3` emit onto silicon. Five layers each close a hazard the others cannot see:
+  1. **Functional Equivalence (a proof of the math):** Prove CT matches Spec for every input—while showing directly (`naiveSame4_eq_ctEq4`) that short-circuiting equality satisfies the exact same functional specification yet compiles to secret-dependent branches.
+  2. **Compiler-Enforced Secret and Unique-Ownership Contracts (`Mini/Constant.lean` + `@[secret]` built on `@*` uniqueness):** Check minimal-runtime primitives in `Mini/Constant.lean` and enforce `@[secret]` directly in the Lean compiler on curve and signing functions. Because reference-counted sharing (`m_rc > 1`) prevents deterministic zeroization and `isShared` cold allocator paths spill secret registers onto the stack, `@[secret]` requires `@*` unique ownership (`m_rc == 1`) plus `@&` borrows—rejecting secret branches, `Nat`, division, and secret indexing; eliding `isShared`; hoisting allocations ahead of secret loads; emitting DSE-resistant `lean_wipe_free_ctor`, `no-sse`/`+nosimd`, `zero_call_used_regs`, and stack scrubbing; and enabling hardware `DOITM` (`MSR_IA32_UARCH_MISC_CTL`) at boot.
+  3. **Post-Link Binary Lifting and Residue Auditing (`Lean -> C -> Asm -> Lean`):** Because Lean stops at `.c`, a standalone post-build binary tool for `LeanNative` and `silo-os` reads `.secret.json`, lifts the actual linked x86-64 ELF or iOS ARM64 Mach-O bytes back into Lean (`machine-checked` / `code-verification`), proves binary functional equivalence, and runs a proved taint, `%rsp` stack-residue, and Dead-Store-Elimination wipe checker (`audit_clean_noninterference`).
+  4. **Dynamic Binary and Silicon Timing Gates With Mandatory Negative Controls (`CtCheck` + `dudect`):** Run the minimal-runtime binary under Valgrind (`ct-check-min`) with keys and nonces marked undefined alongside an intentional `ct-check-min leak` that *must* fail with exit code 9, and run empirical Welch's t-tests (`dudect`) on target silicon across both random and rare carry-boundary classes (`2^-224` normalization edges).
+  5. **Verified Developer Legibility (`LeanNative` Workbench):** Combine `leancov` branch coverage, Cognitive CRAP, and mutation survivors with lifted binary taint and stack-slot residue in one `LeanNative` developer GUI governed by a proved UI truthfulness theorem (`secret_badge_positive_iff`).
+- **What We Build / Prove in Vouch:** Prove branchless word primitives (`VouchSecrecy.Ct`), prove non-interference and stack-residue soundness for the binary micro-op auditor plus three mandatory negative controls (`VouchSecrecy.Audit`), prove the developer workbench badge invariant (`VouchSecrecy.Workbench`), and wire `ct-check-min`, `secrecy-audit`, and `dudect` controls into the build.
+- **Gates & Verification Added:** Compiler `@[secret]` / `@*` contract gate + post-link `secrecy-audit` binary taint/spill/wipe gate + Valgrind `ct-check-min` / `leak` gate + silicon boundary `dudect` check.
+- **Key Takeaways:** Removing `isShared` barely moves array benchmarks when branch predictors guess `m_rc == 1`, yet it is essential for secrets; never trust a side-channel or zeroization check without a negative control that fails on purpose, and never confuse a source proof with what the C compiler emitted.
 
 ---
 

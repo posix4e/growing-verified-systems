@@ -1,8 +1,11 @@
 name = "vouch"
-defaultTargets = ["Vouch", "vouch-test"]
+defaultTargets = ["Vouch", "VouchSecrecy", "vouch-test"]
 
 [[lean_lib]]
 name = "Vouch"
+
+[[lean_lib]]
+name = "VouchSecrecy"
 
 [[lean_exe]]
 name = "vouch-test"
