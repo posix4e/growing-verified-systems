@@ -31,6 +31,15 @@ def defaultLimits : Limits :=
 def req (amount block : Nat) (recipient : String := "alice") : Request :=
   { amount, block, recipient }
 
+/-- Send wire commands to the co-signer one after another, collecting every spend it answers
+with `approved`. -/
+def sendAll (st : VouchCore.CosignerState) (cmds : List VouchCore.WireReq) :
+    VouchCore.CosignerState × List Spend :=
+  cmds.foldl (init := (st, [])) fun (st, out) cmd =>
+    match cmd, VouchCore.handleReq st cmd with
+    | .approve r, (st', .approved _ _) => (st', out ++ [{ block := r.block, amount := r.amount }])
+    | _, (st', _) => (st', out)
+
 def sections : List Section :=
   [ { title := "Approvals and ledger updates"
       intro := "Requests within every bound are approved and recorded."
@@ -100,7 +109,18 @@ def sections : List Section :=
               let l := run defaultLimits {}
                 [req 100 10, req 100 11, req 100 30, req 100 31, req 80 50]
               assertEq "lifetimeSpent before refusal" l.lifetimeSpent 480
-              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] } ]
+              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] }
+  , { title := "Co-signer wire commands"
+      intro := "The caps hold over every command a connected client can send, `configure` included."
+      rules :=
+        [ { description := "refuses a spend past the lifetime cap even after the client sends configure again"
+            check := do
+              let lim : Limits :=
+                { maxPerRequest := 100, maxPerWindow := 100, windowBlocks := 10, maxLifetime := 100 }
+              let (st, spent) := sendAll {} [.configure "vault" lim, .approve (req 100 10)]
+              assertEq "spent up to the cap" spent [{ block := 10, amount := 100 }]
+              let (_, again) := sendAll st [.configure "vault" lim, .approve (req 100 10)]
+              assertEq "spends approved after the second configure" again [] } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0
