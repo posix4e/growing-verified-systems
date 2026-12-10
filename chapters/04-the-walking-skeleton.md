@@ -9,8 +9,8 @@ In *Growing Object-Oriented Software, Guided by Tests*, Freeman and Pryce borrow
 When writing code is cheap and verification is scarce, a walking skeleton carries even more weight. On day one, we don't just prove that an app and a server can compile and exchange "hello world." We wire **all three verification loops** onto that thin vertical slice before the codebase has a chance to accumulate shortcuts:
 
 1. **Outer loop:** A failing hybrid English `LeanNative` Journey that launches `VouchApp`, configures a real external `vouch-cosigner` OS process over TCP, authenticates a spend behind Face ID, checks the rendered rolling-window and lifetime budgets by their visible English labels, and emits `SPEC.md` when it turns green.
-2. **Middle loop:** Strict TCB seam scripts (`scripts/check-core`, `check-no-swift`), machine-checked wire round-trip proofs (`VouchCore/WireProofs.lean`), and `LeanNative.Spec` / `CmdSpec` UI invariants (`VouchApp/Spec.lean`) proving no spend command can ever leave the phone for the co-signer unless Face ID succeeded for that exact request—all guarded by `#assert_all_axioms` and `negative/check.sh`.
-3. **Inner loop:** A zero-shared-code clean-room reference implementation (`VouchOracle`) hammered against `VouchCore`'s policy engine and wire parser across thousands of fuzzed multi-window bursts and malformed byte slices (`vouch-fuzz`).
+2. **Middle loop:** Strict TCB seam scripts (`scripts/check-core`, `check-no-swift`), machine-checked wire round-trip proofs (`VouchCore/WireProofs.lean`), and `LeanNative.Spec` / `CmdSpec` UI invariants (`VouchApp/Spec.lean`) proving no spend command is emitted unless the app received the `biometricSucceeded` host message for that exact pending request—all guarded by `#assert_all_axioms` and `negative/check.sh`.
+3. **Inner loop:** A second reference implementation (`VouchOracle`) hammered against `VouchCore`'s policy engine and wire parser across thousands of fuzzed multi-window bursts and malformed byte slices (`vouch-fuzz`).
 
 Once those bones stand up and talk to each other on day one, every later chapter in Parts II through IV becomes an incremental tightening of an already-working, already-verified system rather than a "big bang" integration rewrite.
 
@@ -28,7 +28,7 @@ code/vouch/
 │                     (Deleted in Part III when VouchCore boots on silo-os vsock)
 ├── VouchApp/         Pure-Lean LeanNative iOS/Mac app + Spec/CmdSpec UI proofs
 │                     (Visible-English VoiceOver labels; auth + keychain manifest; 0 Swift)
-├── VouchOracle/      Zero-shared-code clean-room history & wire oracle
+├── VouchOracle/      Second, unpruned-history & wire oracle
 │                     (Shares zero imports or helpers with VouchCore; feeds vouch-fuzz)
 └── VouchJourneys/    Outside-in hybrid English journeys spawning real vouch-cosigner
                       (Runs headless via --wire, on iOS Simulator, and emits SPEC.md)
@@ -779,16 +779,16 @@ Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check 
 
 ---
 
-## Zero-Shared-Code Differential Fuzzing on Day One
+## Differential Fuzzing on Day One
 
-At this point in a formal-methods paper, the authors usually declare victory: the policy engine has a machine-checked `approvals_safe` theorem, the wire codec has `decodeReq_encodeReq` and `decodeResp_encodeResp`, and the UI has `Spec` and `CmdSpec` invariants. Why would we also write a clean-room oracle (`VouchOracle`) and a differential fuzzer (`vouch-fuzz`) inside our day-one walking skeleton?
+At this point in a formal-methods paper, the authors usually declare victory: the policy engine has a machine-checked `approvals_safe` theorem, the wire codec has `decodeReq_encodeReq` and `decodeResp_encodeResp`, and the UI has `Spec` and `CmdSpec` invariants. Why would we also write a second implementation (`VouchOracle`) and a differential fuzzer (`vouch-fuzz`) inside our day-one walking skeleton?
 
 Because **a theorem only proves that your code matches your theorem statement**. Two real-world failure modes slip right past formal proofs when a single team (or a single coding agent) writes both the implementation and the specification:
 
 1. **Shared-helper blindness.** Look back at Chapter 1: `Policy.lean` defined `live`, and `Proofs.lean` defined `covers` using `live`. Suppose `live` had an off-by-one comparison (`now ≤ s.block + lim.windowBlocks` instead of `now < s.block + lim.windowBlocks`), keeping spends alive one block longer than intended. Both `step` and `Safe` would agree on that off-by-one, and `approvals_safe` would compile without a complaint!
 2. **Encoding shape and parser rejections.** `decodeReq_encodeReq` proves that `VouchCore` can decode what `VouchCore` encoded. It does *not* check whether `VouchCore`'s wire bytes match an independent reading of the wire specification—for instance, whether `recent` spends on the wire are ordered newest-first or oldest-first, or whether both parsers reject the exact same truncated varints and invalid Unicode scalar values (`0xD800..0xDFFF` surrogates or `> 0x10FFFF`) on arbitrary mutated byte arrays.
 
-When code generation is cheap, writing a second, radically simpler implementation from scratch takes minutes instead of weeks—provided you enforce **zero shared code** (`scripts/check-core`).
+When code generation is cheap, writing a second, radically simpler implementation from scratch takes minutes instead of weeks—provided the two share no code. `scripts/check-core` enforces only that `VouchOracle` has no import or name in common with `VouchCore`; today's oracle still copies parts of the core's logic (its window test mirrors `live`), so it would repeat the off-by-one above.
 
 Look at `VouchOracle/Oracle.lean`. Instead of maintaining a pruned `recent` list or cached `lastBlock` and `lifetimeSpent` counters like `VouchCore.Ledger`, `VouchOracle` stores the complete unpruned chronological history of approved `(height, amount)` pairs and recomputes every cap from scratch on every request:
 
@@ -907,7 +907,7 @@ def checkPolicyStep (lim : Limits) (olim : OracleLimits) (l : Ledger)
     throw s!"decision mismatch on {repr req}: core={repr coreDec}, oracle={repr oracleDec}"
 ```
 
-Because `Rng` is seeded deterministically (and can be seeded from the commit SHA in CI via `--seed`), any discrepancy between `VouchCore` and `VouchOracle` prints the exact seed, stream index, and step index so you can replay it in under a second. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
+Because `Rng` is seeded deterministically (`--seed` accepts another seed; CI passes none, so every CI run replays the same 21,418 steps), any discrepancy between `VouchCore` and `VouchOracle` prints the exact seed, stream index, and step index so you can replay it in under a second. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
 
 ---
 
@@ -929,8 +929,8 @@ In a handful of seconds on a laptop—before booting an iOS Simulator, and befor
 
 - `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
 - `./negative/check.sh` compiles four intentional cheats (`SorryTheorem`, `SorryDef`, `ExtraAxiom`, `ImplementedBy`) and confirms the axiom gate rejects every one of them.
-- `./scripts/check-core` verifies that `VouchCore` has zero UI, socket, or `IO` imports (ready for `silo-os` in Part III) and that `VouchOracle` shares zero code with `VouchCore`.
+- `./scripts/check-core` verifies that `VouchCore` has zero UI, socket, or `IO` imports (ready for `silo-os` in Part III) and that `VouchOracle` has no import or name in common with `VouchCore`.
 - `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies.
-- `vouch-journeys --spec` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` through its walking-skeleton and fault journeys by its visible English UI labels, shuts `vouch-cosigner` down cleanly, records branch/message/capability coverage in `coverage.json`, and writes `code/vouch/SPEC.md` straight from the passing run.
+- `vouch-journeys --spec` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` through its walking-skeleton and fault journeys by its visible English UI labels, shuts `vouch-cosigner` down cleanly, records message/command/capability coverage in `coverage.json`, and writes `code/vouch/SPEC.md` straight from the passing run.
 
 Compare that day-one baseline to a conventional prototype full of mocked HTTP clients and unchecked glue. We didn't slow down by months of upfront "formal modeling" in a separate specification tool, and we didn't paint ourselves into an untestable corner. Starting outside-in from an English Journey gave us honest process boundaries; keeping `VouchCore` pure gave us fast proofs and an enclave-ready `ByteArray → ByteArray` core; and adding negative controls on day one ensured none of our gates can quietly go to sleep as Vouch grows across Chapters 5 through 9.
