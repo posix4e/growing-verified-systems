@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Negative controls. Run from code/vouch after `lake build`.
-# For the axiom gate: every negative/*.lean file MUST fail to compile, and must fail because
-# the gate rejected it.
+# For the axiom gate: every negative/*.lean file MUST fail to compile, must fail because the
+# gate rejected it, and the gate's message must contain every `-- expect:` line of the file.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 status=0
 for f in negative/*.lean; do
   out="$(lake env lean "$f" 2>&1)"
   code=$?
+  expects="$(sed -n 's/^-- expect: //p' "$f")"
+  missing=""
+  while IFS= read -r want; do
+    [ -z "$want" ] || grep -qF -- "$want" <<<"$out" || missing="$want"
+  done <<<"$expects"
   if [ "$code" -eq 0 ]; then
     echo "FAIL: $f compiled, so the gate is asleep"
     status=1
@@ -15,10 +20,59 @@ for f in negative/*.lean; do
     echo "FAIL: $f failed for a reason other than the gate:"
     echo "$out"
     status=1
+  elif [ -n "$missing" ]; then
+    echo "FAIL: $f was rejected by the gate, but not for the planted reason ($missing):"
+    echo "$out"
+    status=1
   else
     echo "ok: $f rejected by the gate"
   fi
 done
+
+# Negative controls for scripts/check-core: each case hands it one extra module under
+# negative/seam/ to treat as part of the core or of the oracle, and it MUST then fail and name
+# the planted violation. The untouched tree must pass, so a failure can only come from the
+# extra module.
+if ! out="$(scripts/check-core 2>&1)"; then
+  echo "FAIL: scripts/check-core rejects the untouched tree:"
+  echo "$out"
+  status=1
+fi
+seam_case() { # <expected text> <check-core arguments...>
+  local want="$1"; shift
+  local name="${*: -1}"
+  local out code
+  out="$(scripts/check-core "$@" 2>&1)"
+  code=$?
+  if [ "$code" -eq 0 ]; then
+    echo "FAIL: $name passed check-core, so the seam check is asleep"
+    status=1
+  elif ! grep -q "check-core FAIL" <<<"$out"; then
+    echo "FAIL: $name failed for a reason other than check-core's verdict:"
+    echo "$out"
+    status=1
+  elif ! grep -qF -- "$want" <<<"$out"; then
+    echo "FAIL: $name was rejected by check-core, but not for the planted reason ($want):"
+    echo "$out"
+    status=1
+  else
+    echo "ok: $name rejected by check-core"
+  fi
+}
+s=negative/seam
+seam_case "Std.Internal.UV" --core $s/CoreDirectImport.lean
+seam_case "Std.Async.TCP" --lib $s/Relay.lean --core $s/CoreTransitiveImport.lean
+seam_case "Std.Internal.UV" --core $s/CorePublicImport.lean
+seam_case "Std.Internal.UV" --core $s/CoreSameLineImport.lean
+seam_case "BaseIO" --core $s/CoreBaseIO.lean
+seam_case "implemented_by" --core $s/CoreHiddenSwap.lean
+seam_case "implemented_by" --core $s/CoreSwap.lean
+seam_case "extern" --core $s/CoreExtern.lean
+seam_case "unsafe" --core $s/CoreUnsafe.lean
+seam_case "sorry" --core $s/CoreSorry.lean
+seam_case "VouchCore.Wire" --oracle $s/OracleCoreImport.lean
+seam_case "SharedHelpers" --lib $s/SharedHelpers.lean --oracle $s/OraclePublicImport.lean
+seam_case "CoreRelay" --lib $s/CoreRelay.lean --oracle $s/OracleSameLineImport.lean
 
 # Negative controls for the theorems themselves: each patch under negative/mutants/ plants a
 # bug in a copy of the co-signer's wire handler, and the proofs in VouchCore/WireProofs.lean

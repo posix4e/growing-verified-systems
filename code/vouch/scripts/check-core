@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-python3 - "$ROOT" <<'PY'
+python3 - "$ROOT" "$@" <<'PY'
 import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
@@ -40,6 +40,9 @@ forbidden_core_tokens = [
     (re.compile(r"\bsorry\b"), "sorry token"),
 ]
 
+def rel(path):
+    return path.relative_to(root) if path.is_relative_to(root) else path
+
 def strip_comments(src: str) -> str:
     out = []
     i, n, depth = 0, len(src), 0
@@ -64,9 +67,23 @@ def strip_comments(src: str) -> str:
         i += 1
     return "".join(out)
 
+oracle_files = sorted([root / "VouchOracle.lean"] + list((root / "VouchOracle").glob("*.lean")))
+
+# Extra modules for the negative controls: `--core FILE` and `--oracle FILE` are checked as if
+# they belonged to the core or the oracle; `--lib FILE` is a module they import.
+args = sys.argv[2:]
+while args:
+    flag, value = args[0], pathlib.Path(args[1]).resolve()
+    args = args[2:]
+    if flag == "--core":
+        core_files.append(value)
+    elif flag == "--oracle":
+        oracle_files.append(value)
+    elif flag != "--lib":
+        sys.exit(f"check-core: unknown option {flag}")
 for path in core_files:
     if not path.exists():
-        errors.append(f"missing core file: {path.relative_to(root)}")
+        errors.append(f"missing core file: {rel(path)}")
         continue
     code = strip_comments(path.read_text(encoding="utf-8"))
     for line in code.splitlines():
@@ -74,15 +91,14 @@ for path in core_files:
         if m:
             imp = m.group(1)
             if any(imp == p or imp.startswith(p + ".") for p in forbidden_core_imports):
-                errors.append(f"{path.relative_to(root)}: forbidden core import `{imp}`")
+                errors.append(f"{rel(path)}: forbidden core import `{imp}`")
     for rx, desc in forbidden_core_tokens:
         if rx.search(code):
-            errors.append(f"{path.relative_to(root)}: forbidden {desc} in VouchCore")
+            errors.append(f"{rel(path)}: forbidden {desc} in VouchCore")
 
-oracle_files = sorted([root / "VouchOracle.lean"] + list((root / "VouchOracle").glob("*.lean")))
 for path in oracle_files:
     if not path.exists():
-        errors.append(f"missing oracle file: {path.relative_to(root)}")
+        errors.append(f"missing oracle file: {rel(path)}")
         continue
     code = strip_comments(path.read_text(encoding="utf-8"))
     for line in code.splitlines():
@@ -90,9 +106,9 @@ for path in oracle_files:
         if m:
             imp = m.group(1)
             if not (imp == "VouchOracle" or imp.startswith("VouchOracle.")):
-                errors.append(f"{path.relative_to(root)}: VouchOracle must be zero-shared-code, found import `{imp}`")
+                errors.append(f"{rel(path)}: VouchOracle must be zero-shared-code, found import `{imp}`")
     if re.search(r"\b(Vouch|VouchCore|LeanNative)\b", code):
-        errors.append(f"{path.relative_to(root)}: VouchOracle references Vouch/VouchCore/LeanNative")
+        errors.append(f"{rel(path)}: VouchOracle references Vouch/VouchCore/LeanNative")
 
 if errors:
     for e in errors:

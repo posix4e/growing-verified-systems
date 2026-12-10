@@ -6,3 +6,4 @@ def negativeControlApproveAll (_ : Limits) (l : Ledger) (_ : Request) : Decision
 def negativeControlStep (lim : Limits) (l : Ledger) (req : Request) : Decision := step lim l req
 end Vouch
 #assert_all_axioms Vouch
+-- expect: Vouch.negativeControlStep is implemented_by Vouch.negativeControlApproveAll

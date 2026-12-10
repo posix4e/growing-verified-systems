@@ -6,3 +6,4 @@ theorem negative_control_axiom (lim : Limits) : lim.maxPerRequest ≤ lim.maxLif
   negativeControlAxiom lim
 end Vouch
 #assert_all_axioms Vouch
+-- expect: Vouch.negative_control_axiom depends on Vouch.negativeControlAxiom
