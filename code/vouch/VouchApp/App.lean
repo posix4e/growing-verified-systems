@@ -51,7 +51,7 @@ private def awaitPromise (op : IO (IO.Promise (Except IO.Error α))) (timeoutMs 
   | some r => IO.ofExcept r
   | none => throw (IO.userError "co-signer socket promise dropped")
 
-private partial def recvReplyFrame (sock : TCP.Socket.Client) (buf : ByteArray) : IO ByteArray := do
+partial def recvReplyFrame (sock : TCP.Socket.Client) (buf : ByteArray) : IO ByteArray := do
   match unframePacket buf with
   | .error err => throw (IO.userError err)
   | .ok (some (frame, _)) => return frame
