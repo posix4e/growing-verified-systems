@@ -1,5 +1,5 @@
 import Vouch
-import VouchApp.Core
+import VouchApp.App
 
 /-! # Vouch.Test: Pretty tests that double as the living specification (`SPEC.md`) -/
 
@@ -7,7 +7,9 @@ namespace Vouch.Test
 
 structure Rule where
   description : String
-  check : Except String Unit
+  check : Except String Unit := .ok ()
+  /-- What the runner checks; a rule about effects (`VouchApp.perform`) gives this instead of `check`. -/
+  run : IO (Except String Unit) := pure check
 
 structure Section where
   title : String
@@ -31,6 +33,29 @@ def defaultLimits : Limits :=
 
 def req (amount block : Nat) (recipient : String := "alice") : Request :=
   { amount, block, recipient }
+
+/-- Run `VouchApp.perform cmd` against effects whose every capability answers `reply`, and return the
+capabilities it asked for and the host messages it posted (waiting up to `timeoutMs` for the first). -/
+def performWith (cmd : VouchApp.Cmd) (reply : Lean.Json) (timeoutMs : Nat := 5000) :
+    IO (List String × List VouchApp.Host) := do
+  let asked ← IO.mkRef ([] : List String)
+  let posted ← IO.mkRef ([] : List VouchApp.Host)
+  let fx : LeanNative.Native.Effects VouchApp.Host :=
+    { post := fun h => posted.modify (· ++ [h])
+      cap := fun name _ k => do asked.modify (· ++ [name]); posted.modify (· ++ [k reply])
+      ask := fun name _ => do asked.modify (· ++ [name]); return Task.pure reply }
+  VouchApp.perform cmd fx
+  let deadline := (← IO.monoMsNow) + timeoutMs
+  while (← posted.get).isEmpty && (← IO.monoMsNow) < deadline do
+    IO.sleep 5
+  return (← asked.get, ← posted.get)
+
+/-- `VouchApp.perform (.authenticate …)` asks only for `auth` and, given `reply`, posts exactly `expected`. -/
+def authAnswers (reply : Lean.Json) (expected : VouchApp.Host) : IO (Except String Unit) := do
+  let (asked, posted) ← performWith (.authenticate (req 50 10)) reply
+  return do
+    assertEq "capabilities asked" asked ["auth"]
+    assertEq "host messages posted" posted [expected]
 
 def sections : List Section :=
   [ { title := "Approvals and ledger updates"
@@ -103,7 +128,7 @@ def sections : List Section :=
               assertEq "lifetimeSpent before refusal" l.lifetimeSpent 480
               assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] }
   , { title := "App session"
-      intro := "What the app does with a Face ID answer, outside the journeys (which cannot make Face ID fail on the Simulator)."
+      intro := "What the app does with a Face ID answer, from the shell's reply through `VouchApp.perform` to the model, outside the journeys (which cannot make Face ID fail on the Simulator)."
       rules :=
         [ { description := "a cancelled Face ID returns to idle, asks the co-signer nothing, and records no spend"
             check := do
@@ -117,7 +142,17 @@ def sections : List Section :=
               assertEq "status" cancelled.status "Face ID cancelled"
               Vouch.Test.assert (cancelled.phase == .idle) "the app did not return to idle"
               assertEq "approved spends" cancelled.approvedSpends.length 0
-              assertEq "lifetime spent" cancelled.localLedger.lifetimeSpent 0 } ] } ]
+              assertEq "lifetime spent" cancelled.localLedger.lifetimeSpent 0 }
+        , { description := "the effect runner turns a cancelled Face ID answer from the shell into biometricFailed"
+            run := authAnswers
+              (Lean.Json.mkObj [("ok", false), ("error", "Canceled by user."), ("name", "userCancel"), ("code", Lean.toJson (-2 : Int))])
+              .biometricFailed }
+        , { description := "the effect runner turns a failed Face ID answer from the shell into biometricFailed"
+            run := authAnswers
+              (Lean.Json.mkObj [("ok", false), ("error", "Authentication failed."), ("name", "authenticationFailed"), ("code", Lean.toJson (-1 : Int))])
+              .biometricFailed }
+        , { description := "the effect runner turns a successful Face ID answer from the shell into biometricSucceeded"
+            run := authAnswers (Lean.Json.mkObj [("ok", true)]) .biometricSucceeded } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0
@@ -126,13 +161,13 @@ def runAll : IO (Nat × Nat × List String) := do
   let mut lines : List String :=
     [ "# Vouch, as its tests say"
     , ""
-    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy`."
+    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy` or `VouchApp`."
     , "" ]
   for sec in sections do
     lines := lines ++ [s!"## {sec.title}", "", sec.intro, ""]
     for rule in sec.rules do
       total := total + 1
-      match rule.check with
+      match ← rule.run with
       | .ok () =>
         passed := passed + 1
         lines := lines ++ [s!"- ✓ {rule.description}"]
