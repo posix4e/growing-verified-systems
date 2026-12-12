@@ -1,0 +1,20 @@
+// Mails the book's EPUB to a Kindle. Called by .github/workflows/kindle.yml.
+{
+  "name": "growing-systems-kindle",
+  "main": "src/index.ts",
+  // Posix4e@wuli.nu's Account (wuli.nu is onboarded for Email Sending there).
+  "account_id": "7d2737c32f76407d6a6b1c0381f7e91c",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "send_email": [{ "name": "EMAIL" }],
+  "vars": {
+    // Must be on a domain onboarded to Cloudflare Email Sending, and on
+    // Amazon's Approved Personal Document E-mail List.
+    "FROM_ADDRESS": "kindle@wuli.nu"
+  }
+  // Secrets (wrangler secret put <NAME>), kept out of this public repo:
+  //   KINDLE_ADDRESS  the Send-to-Kindle address; the only recipient the
+  //                   Worker ever uses.
+  //   SEND_TOKEN      shared with the GitHub workflow as the
+  //                   KINDLE_WORKER_TOKEN repo secret.
+}

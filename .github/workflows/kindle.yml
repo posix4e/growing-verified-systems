@@ -1,0 +1,89 @@
+name: Send Book to Kindle
+
+# After CI passes on main, rebuild the EPUB and email it to Kindle,
+# but only if the manuscript actually changed since the last delivery.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Send even if the manuscript is unchanged"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kindle
+  cancel-in-progress: false
+
+jobs:
+  send:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Hash manuscript sources
+        id: src
+        run: |
+          set -euo pipefail
+          hash="$( { cat book.json; jq -r '.chapters[].file' book.json | xargs cat; find media -type f | sort | xargs cat; } | sha256sum | cut -c1-16)"
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          echo "Manuscript hash: $hash"
+
+      - name: Check whether this version was already sent
+        id: sent
+        uses: actions/cache/restore@v4
+        with:
+          path: .kindle-sent
+          key: kindle-sent-${{ steps.src.outputs.hash }}
+          lookup-only: true
+
+      - name: Decide
+        id: go
+        run: |
+          if [ "${{ steps.sent.outputs.cache-hit }}" = "true" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "Manuscript unchanged since last delivery; skipping."
+            echo "send=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "send=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install pandoc
+        if: steps.go.outputs.send == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pandoc
+
+      - name: Build EPUB
+        if: steps.go.outputs.send == 'true'
+        run: scripts/build-epub.sh "$(date -u +%Y-%m-%d) ${GITHUB_SHA::7}"
+
+      - name: Send EPUB to Kindle via Cloudflare Worker
+        if: steps.go.outputs.send == 'true'
+        env:
+          WORKER_URL: ${{ secrets.KINDLE_WORKER_URL }}
+          WORKER_TOKEN: ${{ secrets.KINDLE_WORKER_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl --fail-with-body -sS -X POST \
+            -H "Authorization: Bearer $WORKER_TOKEN" \
+            -H "Content-Type: application/epub+zip" \
+            --data-binary @dist/book.epub \
+            "$WORKER_URL/send?name=growing-verified-systems-${GITHUB_SHA::7}"
+
+      - name: Record delivery
+        if: steps.go.outputs.send == 'true'
+        run: echo "${{ steps.src.outputs.hash }}" > .kindle-sent
+
+      - name: Save delivery marker
+        if: steps.go.outputs.send == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .kindle-sent
+          key: kindle-sent-${{ steps.src.outputs.hash }}
