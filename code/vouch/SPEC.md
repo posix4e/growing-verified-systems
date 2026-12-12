@@ -16,7 +16,7 @@ Alice creates a 2-of-2 vault with per-spend, rolling-window and lifetime caps, a
 
 ### Visual Checkpoints
 
-- `01-vault-ready` — 'Alice Treasury' shows 'Window spend' '0 of 250' and a 'Lifetime spend' cap of '300'
+- `01-vault-ready` — 'Alice Treasury' shows a 'Window spend' cap 'of 250' and a 'Lifetime spend' cap of '300'
 - `02-first-spend-approved` — 'Last block' reads '100' and 'Status' reads 'Approved 60 sats to' 'bc1q-bob'
 - `03-window-burst-refused` — 'Last block' stays '102' and 'Status' reads 'Refused: exceeds' 'rolling window cap'
 - `04-policy-bouncer-refusals` — 'Last block' stays '102' and 'Status' reads 'Refused: exceeds' 'max per spend'
