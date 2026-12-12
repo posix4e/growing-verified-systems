@@ -6,7 +6,9 @@ name: CI
 # Debug simulator app from that copy, runs the journey on a throwaway iPhone simulator, audits its evidence
 # with strict journey-qa (--backend heuristic --require-png, and the negative control), requires
 # code/vouch/SPEC.md to equal the SPEC.md the passing run wrote, merges every coverage profile into one report
-# (the job summary, and against the base branch on a pull request), and uploads the evidence whatever happened.
+# (the job summary, and against the base branch on a pull request), builds Release for the simulator and,
+# unsigned, for devices from the uninstrumented tree (each checked to hold no Swift and no LeanCov), and uploads
+# the evidence whatever happened.
 
 on:
   pull_request:
@@ -41,8 +43,10 @@ jobs:
         code/vouch ./scripts/check-pin
         code/vouch ./negative/check.sh
         code/vouch ./scripts/check-core
+        code/vouch ./.lake/build/bin/vouch-test
+        code/vouch ./.lake/build/bin/vouch-fuzz
         . node scripts/test-build.mjs && node scripts/build.mjs --check && node scripts/build.mjs
-      # vouch-test and vouch-fuzz run in the instrumented copy; the journey's app is built from it
+      # vouch-test and vouch-fuzz run again in the instrumented copy; the journey's app is built from it
       leancov: v0.6.0
       leancov-config: leancov.toml
       ui-journey: vouch-journeys
@@ -50,5 +54,6 @@ jobs:
       ui-device-type: iPhone 17 Pro
       journey-qa: true
       journeys-spec: code/vouch/SPEC.md
-      # Vouch ships no app: no Release builds, so nothing here checks one for LeanCov or for VOUCH_SIM_E2E_AUTH
-      release-builds: false
+      # the only iOS builds of the uninstrumented tree, each checked to hold no Swift and no LeanCov. Nothing
+      # here checks that a Release build ignores VOUCH_SIM_E2E_AUTH (no test-mode-env)
+      release-builds: true
