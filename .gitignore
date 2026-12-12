@@ -4,3 +4,4 @@ code/**/.lake/
 *.olean
 *.ilean
 *.c.hash
+code/**/build/
