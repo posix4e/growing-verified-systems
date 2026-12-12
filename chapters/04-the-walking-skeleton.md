@@ -80,7 +80,7 @@ def aliceVault : Journey :=
       see "Lifetime spend" is "0 of 300"
       see "Window spend" is "0 of 250"
       checkpoint "01-vault-ready"
-        "'Alice Treasury' shows 'Window spend' '0 of 250' and a 'Lifetime spend' cap of '300'"
+        "'Alice Treasury' shows a 'Window spend' cap 'of 250' and a 'Lifetime spend' cap of '300'"
 
     step "Face ID and the co-signer approve '60' to 'bc1q-bob' at block '100'" do
       enter "bc1q-bob" into "Recipient"
