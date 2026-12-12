@@ -1,8 +1,12 @@
 name: CI
-# One sequential job on GitHub's hosted macOS runner: check out once, build the Lean workspace once (proofs,
-# axiom gates, tests, fuzzer, co-signer, journeys), run the gates and the headless journey, check the book's
-# snippets and build it, then build the Debug simulator app once and run the same journey on the iOS Simulator,
-# with strict journey-qa over its PNGs. The journey evidence is uploaded whatever happens.
+# One sequential job on GitHub's hosted macOS runner: LeanNative's reusable ios-app.yml, called at the commit
+# code/vouch pins. In order it checks that pin, restores and runs `lake build` (the proofs, the axiom gates,
+# the tests, the fuzzer, the co-signer, the journeys), runs `tests` below on that uninstrumented build, stages
+# a LeanCov-instrumented copy of code/vouch and runs vouch-test and vouch-fuzz in it (leancov.toml), builds the
+# Debug simulator app from that copy, runs the journey on a throwaway iPhone simulator, audits its evidence
+# with strict journey-qa (--backend heuristic --require-png, and the negative control), requires
+# code/vouch/SPEC.md to equal the SPEC.md the passing run wrote, merges every coverage profile into one report
+# (the job summary, and against the base branch on a pull request), and uploads the evidence whatever happened.
 
 on:
   pull_request:
@@ -17,124 +21,34 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-env:
-  LEANNATIVE_REV: 0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
-  # the runner image's newest iOS runtime that has this model (macos-26: Xcode 26.6, iOS 26.5)
-  UI_DEVICE_TYPE: iPhone 17 Pro
-
 jobs:
   ci:
-    name: ci
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Tools, results directory, and LeanNative pin
-        run: |
-          set -euo pipefail
-          for d in /opt/homebrew/bin /usr/local/bin; do
-            case ":$PATH:" in *":$d:"*) continue ;; esac
-            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; fi
-          done
-          echo "CI_RESULTS=$RUNNER_TEMP/ci" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/ci"
-          xcodebuild -version
-          sw_vers -productVersion
-          found=$(/usr/bin/python3 -c 'import json; print(" ".join(p["rev"] for p in json.load(open("code/vouch/lake-manifest.json"))["packages"] if p["name"] == "leannative"))')
-          echo "lake-manifest.json: leannative $found; ci.yml: leannative $LEANNATIVE_REV"
-          [ "$found" = "$LEANNATIVE_REV" ] || { echo "::error::code/vouch/lake-manifest.json pins LeanNative at $found, ci.yml expects $LEANNATIVE_REV"; exit 1; }
-
-      # Restored on every run, saved only from main: pull requests reuse main's build and never evict it.
-      - name: Restore Lean build
-        id: cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.elan
-            code/vouch/.lake
-          key: vouch-lake-macos-26-${{ hashFiles('code/vouch/lean-toolchain', 'code/vouch/lake-manifest.json') }}-${{ hashFiles('code/vouch/**/*.lean') }}
-          restore-keys: |
-            vouch-lake-macos-26-${{ hashFiles('code/vouch/lean-toolchain', 'code/vouch/lake-manifest.json') }}-
-
-      - name: elan and pinned Lean toolchain
-        run: |
-          set -euo pipefail
-          if [ ! -x "$HOME/.elan/bin/elan" ]; then
-            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          t="$(cat code/vouch/lean-toolchain)"
-          "$HOME/.elan/bin/elan" toolchain list | awk '{print $1}' | grep -qxF "$t" || "$HOME/.elan/bin/elan" toolchain install "$t"
-
-      - name: Build Vouch, check axiom gates, and reject any sorry
-        working-directory: code/vouch
-        run: |
-          set -euo pipefail
-          lake build 2>&1 | tee "$CI_RESULTS/vouch-build.log"
-          if grep -E "declaration uses ['\`]sorry['\`]" "$CI_RESULTS/vouch-build.log"; then
-            echo "Build emitted a sorry warning"
-            exit 1
-          fi
-
-      - name: Save Lean build
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.elan
-            code/vouch/.lake
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-
-      - name: Run negative controls, TCB seam check, unit tests, and differential fuzzer
-        working-directory: code/vouch
-        run: |
-          set -euo pipefail
-          ./negative/check.sh
-          ./scripts/check-core
-          ./.lake/build/bin/vouch-test
-          ./.lake/build/bin/vouch-fuzz
-
-      - name: Headless journey, SPEC.md freshness, and strict journey-qa
-        run: code/vouch/scripts/journeys --wire
-
-      - name: Setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Run snippet-verifier negative control, verify snippets, and build web-book
-        run: |
-          set -euo pipefail
-          node scripts/test-build.mjs
-          node scripts/build.mjs --check
-          node scripts/build.mjs
-
-      - name: Simulator build, Debug
-        env:
-          APP_DIR: code/vouch
-          APP_ROOT: VouchApp
-          SCHEME: Vouch
-        run: |
-          set -euo pipefail
-          LN=code/vouch/.lake/packages/leannative/framework/native/ci
-          export DERIVED_DATA="$CI_RESULTS/DerivedData"
-          BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LN/build-ios" Debug iossim
-          "$LN/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/Vouch.app"
-
-      - name: Simulator journey and strict journey-qa over its PNGs
-        run: DERIVED_DATA="$CI_RESULTS/DerivedData" code/vouch/scripts/journeys
-
-      - name: Upload journey evidence
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: journey-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/ci/
-            !${{ runner.temp }}/ci/DerivedData/
-          if-no-files-found: warn
-          retention-days: 14
+    # the same commit as code/vouch's lakefile.toml and lake-manifest.json, here twice
+    # (code/vouch/scripts/check-pin, one of the tests below)
+    uses: LeanNative/leannative/.github/workflows/ios-app.yml@81d874ff2c81d8e77453b2ca01ac182f63cd3708
+    with:
+      leannative: 81d874ff2c81d8e77453b2ca01ac182f63cd3708
+      # hosted: Xcode 26, an iOS 26.5 simulator runtime with the iPhone 17 Pro, Node 24
+      runs-on: macos-26
+      timeout-minutes: 60
+      lean-packages: code/vouch
+      app-dir: code/vouch
+      app-root: VouchApp
+      scheme: Vouch
+      # on the uninstrumented build, all at once; any failure fails the job
+      tests: |
+        code/vouch ./scripts/check-no-sorry "$CI_RESULTS/lake-build-vouch.log"
+        code/vouch ./scripts/check-pin
+        code/vouch ./negative/check.sh
+        code/vouch ./scripts/check-core
+        . node scripts/test-build.mjs && node scripts/build.mjs --check && node scripts/build.mjs
+      # vouch-test and vouch-fuzz run in the instrumented copy; the journey's app is built from it
+      leancov: v0.6.0
+      leancov-config: leancov.toml
+      ui-journey: vouch-journeys
+      ui-name: journey
+      ui-device-type: iPhone 17 Pro
+      journey-qa: true
+      journeys-spec: code/vouch/SPEC.md
+      # Vouch ships no app: no Release builds, so nothing here checks one for LeanCov or for VOUCH_SIM_E2E_AUTH
+      release-builds: false

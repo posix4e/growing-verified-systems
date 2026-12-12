@@ -5,7 +5,7 @@ defaultTargets = ["Vouch", "VouchCore", "VouchOracle", "VouchApp", "VouchProofs"
 name = "leannative"
 git = "https://github.com/LeanNative/leannative.git"
 subDir = "framework/lean"
-rev = "0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa"
+rev = "81d874ff2c81d8e77453b2ca01ac182f63cd3708"
 
 [[lean_lib]]
 name = "Vouch"

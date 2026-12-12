@@ -1,26 +1,18 @@
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
-import LeanNative.TagDeriving
-import VouchApp.App
 import VouchJourneys.Harness
 
 /-! # VouchJourneys: one long English journey against a real `vouch-cosigner` TCP process
 
-The same journey runs headless (`LEANNATIVE_DRIVER=wire`: the app's own `update` and `view`) and on the iOS
-Simulator (`framework/native/ci/ui-tests`), against one `vouch-cosigner` the whole run shares. One source gives:
-1. the headless run and its `coverage.json` across `Msg`, `Cmd`, and shell capabilities;
-2. the living specification (`vouch-journeys --spec <dir>`), committed as `SPEC.md`;
-3. the Simulator run with its PNG checkpoints and recording;
-4. the evidence audit (`framework/native/ci/journey-qa --backend heuristic`, strict). -/
-
-deriving instance LeanNative.Tag for VouchApp.Host, VouchApp.Msg, VouchApp.Cmd
+The journey runs on the iOS Simulator (`framework/native/ci/ui-tests`: XCTest's real touches on the Debug app),
+against one `vouch-cosigner` the whole run shares. One source gives:
+1. the Simulator run with its PNG checkpoints and recording;
+2. the living specification: a passing run writes `SPEC.md`, and the committed `SPEC.md` must equal it;
+3. the evidence audit (`framework/native/ci/journey-qa --backend heuristic --require-png`, strict);
+4. with LeanCov, the branches of the app that the run reached (`LEAN_COV_FILE`, forwarded to the app). -/
 
 namespace VouchJourneys
 open LeanNative LeanNative.Journey LeanNative.Journey.English
-
-def taggedApp : Native.App VouchApp.Model VouchApp.Msg VouchApp.Cmd VouchApp.Host :=
-  VouchApp.mkApp Native.Tagging.derived
 
 -- #region walking_skeleton_journey
 def aliceVault : Journey :=
@@ -42,7 +34,7 @@ def aliceVault : Journey :=
       see "Lifetime spend" is "0 of 300"
       see "Window spend" is "0 of 250"
       checkpoint "01-vault-ready"
-        "'Alice Treasury' shows a 'Window spend' cap 'of 250' and a 'Lifetime spend' cap of '300'"
+        "'Alice Treasury' shows 'Window spend' '0 of 250' and a 'Lifetime spend' cap of '300'"
 
     step "Face ID and the co-signer approve '60' to 'bc1q-bob' at block '100'" do
       enter "bc1q-bob" into "Recipient"
@@ -154,6 +146,5 @@ end VouchJourneys
 def main (args : List String) : IO UInt32 := do
   try
     LeanNative.Journey.main VouchJourneys.allJourneys args
-      (wire := some (LeanNative.Journey.Wire.app VouchJourneys.taggedApp))
   finally
     VouchJourneys.cleanupCosigner

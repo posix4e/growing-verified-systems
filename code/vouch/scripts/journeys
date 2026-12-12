@@ -1,50 +1,74 @@
 #!/bin/bash
-# Vouch's journey (VouchJourneys/Main.lean) as CI runs it: LeanNative's runners, then strict `journey-qa`
-# (`--backend heuristic`, never `--allow-unjudged`), and the SPEC.md freshness check headless.
+# Vouch's journey (VouchJourneys/Main.lean) on the iOS Simulator, by hand, with the scripts CI runs
+# (.github/workflows/ci.yml calls LeanNative's ios-app.yml, which runs these same scripts from the pinned package):
 #
-#   scripts/journeys --wire     headless against the app's own update and view (LeanNative's wire-journeys): no
-#                               simulator; journey-qa on the wire bundle and `diff -u SPEC.md` against the run
-#   scripts/journeys --spec     the same headless run, rewriting SPEC.md from it
-#   scripts/journeys            on a simulator with XCTest's real touches (LeanNative's ui-tests), then journey-qa
-#                               `--require-png` (macOS Vision OCR reads each checkpoint PNG). The Debug simulator
-#                               app must be built already (build-ios Debug iossim, as CI does); UI_SIMULATOR names
-#                               a simulator to use instead of a throwaway one.
+#   scripts/journeys             the Debug simulator app built, the journey run on a throwaway simulator with
+#                                XCTest's real touches (LeanNative's ui-tests), then strict journey-qa
+#                                (--backend heuristic --require-png: macOS Vision OCR reads each checkpoint PNG;
+#                                never --allow-unjudged), then `diff -u SPEC.md` against the SPEC.md the passing
+#                                run wrote
+#   scripts/journeys --spec      the same run, then SPEC.md replaced by the run's
+#   scripts/journeys --coverage  the same, measured with LeanCov as in CI: code/vouch staged instrumented
+#                                (../../leancov.toml), vouch-test and vouch-fuzz run in the copy, the app built
+#                                from the copy, and every profile merged into one report (build/leancov)
 #
-# Every mode runs against one real vouch-cosigner process, shared by the whole run (VouchJourneys/Harness.lean).
-# Evidence goes to $UI_OUT (default $CI_RESULTS/<mode>, else code/vouch/build/<mode>).
+# There is no headless mode: the journey runs on the Simulator only. Every run is against one real
+# vouch-cosigner process (VouchJourneys/Harness.lean). Evidence goes to $UI_OUT (default build/journey, or
+# $CI_RESULTS/journey): the PNGs, journey.mp4, journeys.json, SPEC.md, journey-qa-report.json and the logs.
+# ui-tests' variables apply: UI_SIMULATOR names a simulator to use instead of a throwaway one, UI_RUNTIME an
+# iOS runtime (CI's: com.apple.CoreSimulator.SimRuntime.iOS-26-5), UI_DEVICE_TYPE a model (iPhone 17 Pro).
+# LEANCOV_ROOT names an installed LeanCov; without it --coverage installs v0.6.0, checked against its checksum.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CI="$ROOT/.lake/packages/leannative/framework/native/ci"
-export APP_DIR="$ROOT" APP_ROOT=VouchApp SCHEME=Vouch
+CONFIG="$(cd "$ROOT/../.." && pwd)/leancov.toml"
 SPEC="$ROOT/SPEC.md"
-qa() { "$CI/journey-qa" "$1" --backend heuristic "${@:2}" --report "$1/journey-qa-report.json"; }
-case "${1:-}" in
-  --wire | --spec)
-    mode="$1"
-    OUT="${UI_OUT:-${CI_RESULTS:-$ROOT/build}/wire-journeys}"
-    export UI_OUT="$OUT"
-    if [ "$mode" = --spec ]; then
-      "$CI/wire-journeys" vouch-journeys --spec --spec-out "$SPEC"
-    else
-      "$CI/wire-journeys" vouch-journeys --spec
-    fi
-    qa "$OUT"
-    if ! diff -u "$SPEC" "$OUT/SPEC.md"; then
-      echo "scripts/journeys: SPEC.md is out of date; regenerate it with scripts/journeys --spec" >&2
-      exit 1
-    fi
-    echo "scripts/journeys: SPEC.md is up to date"
-    ;;
-  "")
-    (cd "$ROOT" && lake build vouch-journeys >/dev/null)
-    OUT="${UI_OUT:-${CI_RESULTS:-$ROOT/build}/journey}"
-    export UI_OUT="$OUT" UI_NAME=journey UI_PREPARED="${UI_PREPARED:-1}"
-    export UI_JOURNEY="$ROOT/.lake/build/bin/vouch-journeys"
-    "$CI/ui-tests"
-    qa "$OUT" --require-png
-    ;;
-  *)
-    echo "usage: scripts/journeys [--wire | --spec]" >&2
-    exit 2
-    ;;
-esac
+UPDATE_SPEC=0
+COVERAGE=0
+for arg in "$@"; do
+  case "$arg" in
+    --spec) UPDATE_SPEC=1 ;;
+    --coverage) COVERAGE=1 ;;
+    *) echo "usage: scripts/journeys [--spec] [--coverage]" >&2; exit 2 ;;
+  esac
+done
+
+export APP_DIR="$ROOT" APP_ROOT=VouchApp SCHEME=Vouch
+(cd "$ROOT" && lake build vouch-journeys vouch-cosigner ios-project >/dev/null)
+EVIDENCE="${UI_OUT:-${CI_RESULTS:-$ROOT/build}/journey}"
+export UI_OUT="$EVIDENCE" UI_NAME=journey UI_JOURNEY="$ROOT/.lake/build/bin/vouch-journeys"
+
+if [ "$COVERAGE" = 1 ]; then
+  LEANCOV_ROOT="${LEANCOV_ROOT:-$("$CI/install-leancov" v0.6.0)}"
+  export LEANCOV_ROOT
+  "$CI/leancov" stage "$CONFIG"
+  while IFS= read -r line; do export "${line?}"; done < <("$CI/leancov" env "$CONFIG" "$ROOT")
+  # the app, built from the instrumented copy with the app's own ios directory; its generated sources kept apart
+  export DERIVED_DATA="$ROOT/build/leancov-ios/DerivedData"
+  APP_DIR="$LEANCOV_APP" IOS_DIR="$ROOT/ios" OUT="$ROOT/build/leancov-ios" "$CI/build-ios" Debug iossim
+  "$CI/check-no-swift" "$ROOT/build/leancov-ios/xcodebuild-Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+  while IFS= read -r line; do export "${line?}"; done < <("$CI/leancov" sim-env "$CONFIG" sim-journey)
+  export UI_PREPARED=1
+fi
+
+"$CI/ui-tests"
+if [ "$COVERAGE" = 1 ] && [ ! -s "$LEAN_COV_FILE" ]; then
+  echo "scripts/journeys: the instrumented app wrote no coverage to $LEAN_COV_FILE" >&2
+  exit 1
+fi
+"$CI/journey-qa" "$EVIDENCE" --backend heuristic --require-png --report "$EVIDENCE/journey-qa-report.json"
+
+[ -f "$EVIDENCE/SPEC.md" ] || { echo "scripts/journeys: the run wrote no $EVIDENCE/SPEC.md" >&2; exit 1; }
+if [ "$UPDATE_SPEC" = 1 ]; then
+  cp "$EVIDENCE/SPEC.md" "$SPEC"
+  echo "scripts/journeys: SPEC.md is now the run's"
+elif ! diff -u "$SPEC" "$EVIDENCE/SPEC.md"; then
+  echo "scripts/journeys: SPEC.md is not what the journey did; regenerate it with scripts/journeys --spec" >&2
+  exit 1
+else
+  echo "scripts/journeys: SPEC.md is up to date"
+fi
+
+if [ "$COVERAGE" = 1 ]; then
+  "$CI/leancov" report "$CONFIG"
+fi

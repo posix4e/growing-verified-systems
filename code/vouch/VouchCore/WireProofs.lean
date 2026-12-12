@@ -34,11 +34,11 @@ theorem decodeNatAux_encodeNat (n : Nat) :
         have hv : (128 + n % 128).toUInt8.toNat = 128 + n % 128 :=
           toUInt8_toNat_lt_256 (by omega)
         have hge : ¬ ((128 + n % 128) < 128) := by omega
+        have hn : 128 + n % 128 - 128 + 128 * (n / 128) = n := by omega
         simp only [decodeNatAux, hv, hge, ↓reduceIte, ih (n / 128) hdiv fuel' rest hfuel']
-        congr 1
-        ext
-        · omega
-        · rfl
+        -- the goal stated, so that it is the same in LeanCov's instrumented copy, whose probes reduce away
+        show some (128 + n % 128 - 128 + 128 * (n / 128), rest) = some (n, rest)
+        rw [hn]
 
 @[simp] theorem decodeNat_encodeNat (n : Nat) (rest : List UInt8) :
     decodeNat (encodeNat n ++ rest) = some (n, rest) := by

@@ -57,7 +57,9 @@ def authAnswers (reply : Lean.Json) (expected : VouchApp.Host) : IO (Except Stri
     assertEq "capabilities asked" asked ["auth"]
     assertEq "host messages posted" posted [expected]
 
-def sections : List Section :=
+-- A function, not a constant: a constant is computed once when the module is initialized, so every pure rule
+-- below would have run before `main`, where LeanCov counts nothing (measured: 3 branches reached, not 37).
+def sections (_ : Unit) : List Section :=
   [ { title := "Approvals and ledger updates"
       intro := "Requests within every bound are approved and recorded."
       rules :=
@@ -163,7 +165,7 @@ def runAll : IO (Nat × Nat × List String) := do
     , ""
     , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy` or `VouchApp`."
     , "" ]
-  for sec in sections do
+  for sec in sections () do
     lines := lines ++ [s!"## {sec.title}", "", sec.intro, ""]
     for rule in sec.rules do
       total := total + 1

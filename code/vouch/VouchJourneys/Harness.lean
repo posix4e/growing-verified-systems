@@ -7,7 +7,7 @@ import VouchCore.Wire
 
 Spawns the real `vouch-cosigner` binary on `127.0.0.1:0` the first time a journey launches the app, waits until
 it answers a framed `VouchCore.WireReq.ping` with `WireResp.pong`, and keeps that one process for every journey
-in the run, headless and on the Simulator alike. `stopCosigner` kills it mid-journey (the offline co-signer
+in the run. `stopCosigner` kills it mid-journey (the offline co-signer
 step); `cleanupCosigner` reaps it whenever the run ends, passed or not. -/
 
 namespace VouchJourneys
@@ -124,12 +124,11 @@ def cleanupCosigner : IO Unit := do
     sharedCosigner.set none
     cs.stop
 
-/-- Launches `VouchApp` pointed at the run's `vouch-cosigner`. On the Simulator, whose passcode prompt no
-journey can answer, `VOUCH_SIM_E2E_AUTH=1` has the app answer `auth` itself; headless, the wire shell answers it. -/
+/-- Launches `VouchApp` pointed at the run's `vouch-cosigner`. The Simulator's passcode prompt is one no journey
+can answer, so `VOUCH_SIM_E2E_AUTH=1` has the app answer `auth` itself. -/
 def launchVouch : UI Unit := do
   let cs ← cosigner
-  let simEnv := if (← headless) then [] else [("VOUCH_SIM_E2E_AUTH", "1")]
-  launchEnv ([("VOUCH_COSIGNER_PORT", s!"{cs.port}")] ++ simEnv)
+  launchEnv [("VOUCH_COSIGNER_PORT", s!"{cs.port}"), ("VOUCH_SIM_E2E_AUTH", "1")]
 
 /-- Kills the run's `vouch-cosigner` mid-journey: the app's next call finds nobody listening. -/
 def stopCosigner : UI Unit := do
@@ -140,29 +139,5 @@ def stopCosigner : UI Unit := do
 def showTop : UI Unit := do
   recordAction "showTop"
   unless ← scrollTo (.labeled "Window spend") do failure "the budget rows cannot be scrolled into view"
-
-/-- `checkpoint`, and on the Simulator the same screen in the other appearance too (`<name>-dark` or
-`<name>-light`), on the run's own simulator (`LEANNATIVE_SIMULATOR_UDID`, which `ui-tests` sets), never another
-booted one. Headless, the checkpoint alone. -/
-def themedCheckpoint (name claim : String) : UI Unit := do
-  checkpoint name claim
-  if ← headless then return
-  let some udid ← (IO.getEnv "LEANNATIVE_SIMULATOR_UDID" : IO (Option String))
-    | failure "themedCheckpoint: no LEANNATIVE_SIMULATOR_UDID (framework/native/ci/ui-tests sets it)"
-  let simctl (args : Array String) : IO String := do
-    let out ← IO.Process.output { cmd := "/usr/bin/xcrun", args := #["simctl", "ui", udid] ++ args }
-    if out.exitCode != 0 then failure s!"simctl ui {udid} {args}: {out.stderr.trimAscii}"
-    return out.stdout.trimAscii.toString
-  let previous ← simctl #["appearance"]
-  unless previous == "light" || previous == "dark" do failure s!"unknown appearance: {previous}"
-  let other := if previous == "light" then "dark" else "light"
-  try
-    discard <| simctl #["appearance", other]
-    -- give the app a second to redraw in the other appearance before the shot
-    pause 1.0
-    shot s!"{name}-{other}"
-  finally
-    discard <| simctl #["appearance", previous]
-    pause 0.2
 
 end VouchJourneys

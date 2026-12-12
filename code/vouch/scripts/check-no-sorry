@@ -1,0 +1,22 @@
+#!/bin/bash
+# Fails if the Lean build warned about a `sorry`: a theorem Lean accepted without a proof.
+#
+#   scripts/check-no-sorry          runs `lake build` here and reads its output
+#   scripts/check-no-sorry <log>    reads a build log already written (CI: the one LeanNative's lake-build step
+#                                   keeps, which has the warnings of modules Lake replayed from its cache too)
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$#" -gt 0 ]; then
+  LOG="$1"
+  [ -s "$LOG" ] || { echo "check-no-sorry: no build log at $LOG" >&2; exit 1; }
+  grep -q "Build completed successfully" "$LOG" || { echo "check-no-sorry: $LOG is not the log of a finished build" >&2; exit 1; }
+else
+  LOG="$(mktemp)"
+  trap 'rm -f "$LOG"' EXIT
+  (cd "$ROOT" && lake build) > "$LOG" 2>&1 || { cat "$LOG"; exit 1; }
+fi
+if grep -E "declaration uses ['\`]sorry['\`]" "$LOG"; then
+  echo "check-no-sorry: the build emitted a sorry warning" >&2
+  exit 1
+fi
+echo "check-no-sorry: OK (no sorry warning in the build)"
