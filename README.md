@@ -10,7 +10,7 @@ That book assumed typing code was expensive. Today, generating code is almost fr
 
 This repository holds both the manuscript and the compiling, proof-gated companion codebase (**Vouch**, a 2-of-2 policy-enforced co-signing vault written in [Lean 4](https://lean-lang.org/)). Across five parts, Vouch is grown from the outside in and hardened down to bare metal:
 
-- **Visible-English [`LeanNative`](https://github.com/LeanNative/leannative) Journeys & `journey-qa`:** Grown outside-in from hybrid inline English + Visible-English DSL journeys (`VouchJourneys`, zero `Ids.lean` identifier clutter and zero per-app Swift) driving `VouchApp` over localhost TCP against a real spawned `vouch-cosigner` process—producing sub-second headless `--wire` checks, `code/vouch/SPEC.md` living specifications (`--spec`), booted iOS Simulator glass evidence (`ui-tests` + `journey-media` PNGs and stitched H.264 MP4 video), and `journey-qa` audits. With its default backend, which is what CI runs, `journey-qa` compares the English checkpoints with the DSL trace text by string and keyword rules; it does not look at screenshots or video and passes checkpoints rewritten to be false. The three-way audit including images needs an external model backend to be configured.
+- **Visible-English [`LeanNative`](https://github.com/LeanNative/leannative) Journeys & `journey-qa`:** Grown outside-in from hybrid inline English + Visible-English DSL journeys (`VouchJourneys`, zero `Ids.lean` identifier clutter and zero per-app Swift) driving `VouchApp` over localhost TCP against one real `vouch-cosigner` process—one long journey that runs identically headless (`--wire`, about a second) and on a booted iOS Simulator (`ui-tests`: PNG checkpoints and a screen recording), `code/vouch/SPEC.md` living specifications (`--spec`), and strict `journey-qa` audits. With its default heuristic backend, which is what CI runs on both bundles, `journey-qa` requires each quoted string, number and approval/refusal word in a claim to be in that claim's own evidence (the wire snapshot headless, macOS Vision OCR of the PNG on the Simulator) and fails the run on a claim it cannot check. It judges no image beyond OCR text; that needs an external model backend to be configured.
 - **`Spec` / `CmdSpec` UI Invariants & Rolling-Window `Safe` Proofs:** Kernel-checked theorems—proving `approvals_safe` (`Safe` across arbitrary spend request sequences), lossless LEB128 wire round-trips (`decodeReq_encodeReq`, `decodeResp_encodeResp`) and refusal/malformed state immutability, and `LeanNative.Spec` / `CmdSpec` session and command-origin theorems (`view_sat`; `reachable_spends_safe`, which is about the app's own record of approved spends; and `cosigner_cmd_requires_biometric`, which states that a spend command is emitted only on the `biometricSucceeded` host message for that pending request, not that Face ID ran)—gated by `#assert_axioms` and `#assert_all_axioms` (`Vouch/Gate.lean`, `VouchApp/Gate.lean`) rejecting `sorryAx`, extra axioms, `implemented_by`, `extern`, and `unsafe`, exercised by deliberate cheat negative controls (`negative/check.sh`). The gate and `check-core` can be evaded; see [Known Gaps](ROADMAP.md#known-gaps-in-the-companion-code).
 - **`VouchOracle` Differential Fuzzing:** A second policy and cursor-based wire implementation (`VouchOracle`, checked by `scripts/check-core` to import nothing from `VouchCore`, though it copies parts of the core's logic) replaying full unpruned history against deterministic SplitMix64 multi-window spend bursts and mutated wire packets (`vouch-fuzz`, which runs one fixed seed, the same 21,418 steps each run). Planned: [`leancov`](https://github.com/LeanNative/leancov) source-level branch coverage and Cognitive CRAP.
 - **Shrinking the Server onto [`silo-os`](https://github.com/posix4e/silo-os) with Remote Attestation:** Because `VouchCore` is isolated behind a pure `ByteArray → ByteArray` boundary (`handleBytes`) with zero UI or `IO` imports, Part III deletes Linux, libc, and POSIX sockets underneath the co-signer, lifting `handleBytes` untouched onto a bare-metal `silo-os` enclave unikernel tested against lying virtio/vsock devices and verified from `VouchApp` via cryptographic Nitro/TDX remote attestation.
@@ -18,7 +18,7 @@ This repository holds both the manuscript and the compiling, proof-gated compani
 
 ## Drafted Manuscript & Blueprint
 
-Every code listing in the manuscript carries a `<!-- snippet: path#region -->` anchor verified byte-for-byte against compiling files in `code/vouch/` (`26` regions checked on every build):
+Every code listing in the manuscript carries a `<!-- snippet: path#region -->` anchor verified byte-for-byte against compiling files in `code/vouch/` (`27` regions checked on every build):
 
 | File | Chapter / Blueprint | Focus & Verified Artifacts |
 |---|---|---|
@@ -26,7 +26,7 @@ Every code listing in the manuscript carries a `<!-- snippet: path#region -->` a
 | [`ROADMAP.md`](ROADMAP.md) | *Manuscript Status & Companion Tooling Roadmap* | Status table for all 19 chapters + 2 appendices (including PR #2 Ch. 15 reconciliation) plus horizons for `LeanNative` PR #112, `lean-unique` FRO 2027 alignment, interactive DOIT/DIT workbench preview, standalone `lean-bincheck`, and `winnow-lean#157`; lists what CI runs today, what is planned, and known gaps in the companion code |
 | [`chapters/01-when-code-became-free.md`](chapters/01-when-code-became-free.md) | *Chapter 1: When Code Became Free* | Why cheap code inverts GOOS's economics, the Three Loops, Vouch's sliding-window `Policy.lean`, `approvals_safe` over observable outputs, and `#assert_all_axioms` + `negative/check.sh` |
 | [`chapters/04-the-walking-skeleton.md`](chapters/04-the-walking-skeleton.md) | *Chapter 4: The Walking Skeleton* | Day-one vertical slice across all five TCB seams: LEB128 wire codec + round-trip proofs, 50-line `vouch-cosigner` TCP process, zero-Swift `VouchApp` + `Spec` / `CmdSpec` Face ID theorems, and `VouchOracle` + `vouch-fuzz` |
-| [`chapters/07-typed-journeys-and-journey-qa.md`](chapters/07-typed-journeys-and-journey-qa.md) | *Chapter 7: English Journeys and Journey QA* | VoiceOver visible-English selectors, hybrid inline English + Visible-English Lean 4 `do`-DSL, fail-closed fault injection (`failNext "auth"`, killing `vouch-cosigner`), `--spec` `SPEC.md` generation, real iOS Simulator glass screenshots, and `journey-qa` (default backend: string and keyword comparison of English checkpoints with the DSL trace text; images are judged only with an external model backend) |
+| [`chapters/07-typed-journeys-and-journey-qa.md`](chapters/07-typed-journeys-and-journey-qa.md) | *Chapter 7: English Journeys and Journey QA* | VoiceOver visible-English selectors, hybrid inline English + Visible-English Lean 4 `do`-DSL, why few long journeys run identically headless and on glass, failing closed when `vouch-cosigner` is killed, `--spec` `SPEC.md` generation, real iOS Simulator glass screenshots, and strict `journey-qa` (default backend: each claim's quoted text and numbers checked against its own snapshot or OCR text; images are judged beyond OCR only with an external model backend) |
 
 ## Vouch's Five TCB Seams (`code/vouch/`)
 
@@ -35,10 +35,10 @@ All companion code lives inside one Lean 4 Lake workspace (`code/vouch/`) partit
 | Seam & Path | Responsibility | Boundary Rule | Enforcing Gate |
 |---|---|---|---|
 | **`VouchCore`** (`VouchCore/`, `Vouch/`) | Pure rolling-window spending policy (`step`, `approvals`), LEB128 wire codec (`handleBytes`), `approvals_safe`, and `WireProofs.lean` | Zero UI, socket, or `IO` imports; zero `sorry`, extra axioms, `implemented_by`, `extern`, or `unsafe` | `scripts/check-core`, `Vouch/Gate.lean`, `negative/check.sh` |
-| **`VouchCosigner`** (`VouchCosigner/`) | ~50-line localhost TCP server (`vouch-cosigner`) framing byte slices into `VouchCore.Wire.handleBytes`, ready to lift onto `silo-os` vsock | Contains zero policy branches or parsing logic outside `handleBytes` | `vouch-journeys` (ephemeral process lifecycle) |
+| **`VouchCosigner`** (`VouchCosigner/`) | ~50-line localhost TCP server (`vouch-cosigner`) framing byte slices into `VouchCore.Wire.handleBytes`, ready to lift onto `silo-os` vsock | Contains zero policy branches or parsing logic outside `handleBytes` | `vouch-journeys` (one real process shared by the run) |
 | **`VouchApp`** (`VouchApp/`) | Pure-Lean `LeanNative` iOS/Mac app (`Model`, `Msg`, `update`, `cmds`, `view`) with visible-English labels, `auth` + `keychain.*` manifest (`0` Swift), and `VouchApp/Spec.lean` UI invariants | Links only declared Apple frameworks; `Cmd.cosignApprove` unreachable without `Host.biometricSucceeded` | `VouchApp/Gate.lean` (`#assert_all_axioms`), `check-no-swift`, `check-frameworks` |
 | **`VouchOracle`** (`VouchOracle/`, `Vouch/Fuzz.lean`) | Second, unpruned-history policy evaluator (`evalFromHistory`) and cursor-based wire codec (`oracleHandleBytes`) hammered against `VouchCore` | Imports no policy or wire modules from `Vouch` or `VouchCore` (it copies parts of their logic) | `scripts/check-core`, `vouch-fuzz` (`1,000` streams + malformed-byte checks, fixed seed) |
-| **`VouchJourneys`** (`VouchJourneys/`, `SPEC.md`) | Four end-to-end hybrid English journeys (`vouch-journeys`) spawning and terminating real `vouch-cosigner` processes across `--wire` and iOS Simulator | Drives visible English labels only (`0` element IDs) and leaves zero stray `vouch-cosigner` processes | `vouch-journeys --spec` (`SPEC.md` diff), `ui-tests`, `journey-media`, `journey-qa` |
+| **`VouchJourneys`** (`VouchJourneys/`, `SPEC.md`) | One long hybrid English journey (`vouch-journeys`) run identically by `scripts/journeys --wire` and on the iOS Simulator against one `vouch-cosigner` process it spawns and reaps | Drives visible English labels only (`0` element IDs), branches on no driver, and leaves zero stray `vouch-cosigner` processes | `scripts/journeys` (`SPEC.md` diff, `ui-tests`, strict `journey-qa`) |
 
 ## Repository Layout
 
@@ -49,7 +49,7 @@ All companion code lives inside one Lean 4 Lake workspace (`code/vouch/`) partit
 - `book.json` — Book metadata and chapter navigation manifest consumed by `scripts/build.mjs`.
 - `code/vouch/` — Unified Lean 4 companion workspace (`VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, `VouchJourneys`), `SPEC.md` living specification, `scripts/check-core`, and `negative/check.sh`.
 - `scripts/` — Zero-dependency static web-book builder (`build.mjs`), byte-for-byte snippet drift verifier (`--check` / `--sync`), mutation negative-control test (`test-build.mjs`), and print-ready stylesheet (`style.css`).
-- `.github/workflows/ci.yml` & `.github/workflows/pages.yml` — CI pipeline (runs today: checking Lean proofs, `sorry` freedom, negative controls, TCB seam isolation, unit tests, fixed-seed differential fuzzing, headless wire journeys, `SPEC.md` freshness, `journey-qa` with its default heuristic backend on the wire bundle, and snippet drift; planned and not run: `lean-bincheck`, `leancov`, Cognitive CRAP, AST mutation, coverage-guided fuzzing, and Simulator jobs) plus GitHub Pages deployment, after CI succeeds on `main`, to `https://posix4e.github.io/growing-verified-systems/`.
+- `.github/workflows/ci.yml` & `.github/workflows/pages.yml` — CI pipeline, one sequential job on a hosted `macos-26` runner (runs today: checking Lean proofs, `sorry` freedom, negative controls, TCB seam isolation, unit tests, fixed-seed differential fuzzing, the headless journey, `SPEC.md` freshness, strict `journey-qa` on the wire bundle, snippet drift and the book build, the Debug simulator build, the Simulator journey with strict `journey-qa --require-png`, and an upload of the journey evidence; planned and not run: `lean-bincheck`, `leancov`, Cognitive CRAP, AST mutation, coverage-guided fuzzing, Release builds, and `journey-media` video; see [What CI Runs Today](ROADMAP.md#what-ci-runs-today-and-what-is-planned)) plus GitHub Pages deployment, after CI succeeds on `main`, to `https://posix4e.github.io/growing-verified-systems/`.
 
 ## Verify and Build
 
@@ -62,26 +62,21 @@ lake build
 ./scripts/check-core
 ./.lake/build/bin/vouch-test
 ./.lake/build/bin/vouch-fuzz
-LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire --spec-out SPEC.md
-./.lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-wire
+./scripts/journeys --wire     # the journey headless, SPEC.md diff, strict journey-qa (--spec rewrites SPEC.md)
 cd ../..
 ```
 
-### 2. Real iOS Simulator Glass, Video Stitching, and Journey QA
+### 2. The Same Journey on Real iOS Simulator Glass, and Journey QA Over Its PNGs
 
-Requires macOS with Xcode and an iOS Simulator runtime (uses the pinned `LeanNative` package fetched into `code/vouch/.lake/packages/leannative` by `lake build`):
+Requires macOS with Xcode and an iOS Simulator runtime with an iPhone 17 Pro (uses the pinned `LeanNative` package fetched into `code/vouch/.lake/packages/leannative` by `lake build`). As CI does it:
 
 ```sh
 APP_DIR=code/vouch APP_ROOT=VouchApp SCHEME=Vouch \
   code/vouch/.lake/packages/leannative/framework/native/ci/build-ios Debug iossim
-APP_DIR=code/vouch APP_ROOT=VouchApp SCHEME=Vouch \
-  UI_PREPARED=1 UI_OUT=/tmp/vouch-sim-ui \
-  UI_JOURNEY="`pwd`/code/vouch/.lake/build/bin/vouch-journeys" \
-  code/vouch/.lake/packages/leannative/framework/native/ci/ui-tests
-code/vouch/.lake/packages/leannative/framework/native/ci/journey-media /tmp/vouch-sim-ui /tmp/vouch-sim-media
-code/vouch/.lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-sim-ui \
-  --media /tmp/vouch-sim-media --require-png --require-video
+code/vouch/scripts/journeys    # ui-tests on a throwaway simulator, then journey-qa --require-png
 ```
+
+Evidence lands in `code/vouch/build/journey` (`journeys.json`, `screenshots/*.png`, `journey.mp4`, `journey-qa-report.json`). Set `UI_SIMULATOR` to a simulator's UDID to use one you created instead of a throwaway one.
 
 ### 3. Snippet-Verifier Negative Control, Byte-for-Byte Snippet Check, and Web-Book Build
 
