@@ -1,4 +1,5 @@
 import Vouch
+import VouchApp.Core
 
 /-! # Vouch.Test: Pretty tests that double as the living specification (`SPEC.md`) -/
 
@@ -100,7 +101,23 @@ def sections : List Section :=
               let l := run defaultLimits {}
                 [req 100 10, req 100 11, req 100 30, req 100 31, req 80 50]
               assertEq "lifetimeSpent before refusal" l.lifetimeSpent 480
-              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] } ]
+              assertEq "decision" (step defaultLimits l (req 30 70)) (.refused .exceedsLifetime) } ] }
+  , { title := "App session"
+      intro := "What the app does with a Face ID answer, outside the journeys (which cannot make Face ID fail on the Simulator)."
+      rules :=
+        [ { description := "a cancelled Face ID returns to idle, asks the co-signer nothing, and records no spend"
+            check := do
+              let ready := VouchApp.update (.host (.vaultConfigured "Alice Vault" defaultLimits))
+                (VouchApp.update .createVault {})
+              let asked := VouchApp.update .requestBiometricApproval
+                (VouchApp.update (.setBlock "10") (VouchApp.update (.setAmount "50") ready))
+              Vouch.Test.assert (asked.phase matches .awaitingBiometric _) "the spend did not wait for Face ID"
+              assertEq "commands on a cancelled Face ID" (VouchApp.cmds (.host .biometricFailed) asked) []
+              let cancelled := VouchApp.update (.host .biometricFailed) asked
+              assertEq "status" cancelled.status "Face ID cancelled"
+              Vouch.Test.assert (cancelled.phase == .idle) "the app did not return to idle"
+              assertEq "approved spends" cancelled.approvedSpends.length 0
+              assertEq "lifetime spent" cancelled.localLedger.lifetimeSpent 0 } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0

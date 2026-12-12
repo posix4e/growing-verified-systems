@@ -1,4 +1,8 @@
 name: CI
+# One sequential job on GitHub's hosted macOS runner: check out once, build the Lean workspace once (proofs,
+# axiom gates, tests, fuzzer, co-signer, journeys), run the gates and the headless journey, check the book's
+# snippets and build it, then build the Debug simulator app once and run the same journey on the iOS Simulator,
+# with strict journey-qa over its PNGs. The journey evidence is uploaded whatever happens.
 
 on:
   pull_request:
@@ -13,16 +17,54 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  LEANNATIVE_REV: 0fd53622fe3352d3a643e4b5eb9c14df1cfb01fa
+  # the runner image's newest iOS runtime that has this model (macos-26: Xcode 26.6, iOS 26.5)
+  UI_DEVICE_TYPE: iPhone 17 Pro
+
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  ci:
+    name: ci
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Install elan and pinned Lean toolchain
+      - name: Tools, results directory, and LeanNative pin
         run: |
           set -euo pipefail
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            case ":$PATH:" in *":$d:"*) continue ;; esac
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; fi
+          done
+          echo "CI_RESULTS=$RUNNER_TEMP/ci" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/ci"
+          xcodebuild -version
+          sw_vers -productVersion
+          found=$(/usr/bin/python3 -c 'import json; print(" ".join(p["rev"] for p in json.load(open("code/vouch/lake-manifest.json"))["packages"] if p["name"] == "leannative"))')
+          echo "lake-manifest.json: leannative $found; ci.yml: leannative $LEANNATIVE_REV"
+          [ "$found" = "$LEANNATIVE_REV" ] || { echo "::error::code/vouch/lake-manifest.json pins LeanNative at $found, ci.yml expects $LEANNATIVE_REV"; exit 1; }
+
+      # Restored on every run, saved only from main: pull requests reuse main's build and never evict it.
+      - name: Restore Lean build
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.elan
+            code/vouch/.lake
+          key: vouch-lake-macos-26-${{ hashFiles('code/vouch/lean-toolchain', 'code/vouch/lake-manifest.json') }}-${{ hashFiles('code/vouch/**/*.lean') }}
+          restore-keys: |
+            vouch-lake-macos-26-${{ hashFiles('code/vouch/lean-toolchain', 'code/vouch/lake-manifest.json') }}-
+
+      - name: elan and pinned Lean toolchain
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none --no-modify-path
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           t="$(cat code/vouch/lean-toolchain)"
           "$HOME/.elan/bin/elan" toolchain list | awk '{print $1}' | grep -qxF "$t" || "$HOME/.elan/bin/elan" toolchain install "$t"
@@ -31,11 +73,20 @@ jobs:
         working-directory: code/vouch
         run: |
           set -euo pipefail
-          lake build 2>&1 | tee /tmp/vouch-build.log
-          if grep -E "declaration uses ['\`]sorry['\`]" /tmp/vouch-build.log; then
+          lake build 2>&1 | tee "$CI_RESULTS/vouch-build.log"
+          if grep -E "declaration uses ['\`]sorry['\`]" "$CI_RESULTS/vouch-build.log"; then
             echo "Build emitted a sorry warning"
             exit 1
           fi
+
+      - name: Save Lean build
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.elan
+            code/vouch/.lake
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
       - name: Run negative controls, TCB seam check, unit tests, and differential fuzzer
         working-directory: code/vouch
@@ -46,14 +97,8 @@ jobs:
           ./.lake/build/bin/vouch-test
           ./.lake/build/bin/vouch-fuzz
 
-      - name: Run headless wire journeys, verify SPEC.md is current, and run journey-qa
-        working-directory: code/vouch
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/vouch-wire
-          LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire
-          diff -u SPEC.md /tmp/vouch-wire/SPEC.md
-          python3 .lake/packages/leannative/framework/native/ci/journey-qa /tmp/vouch-wire
+      - name: Headless journey, SPEC.md freshness, and strict journey-qa
+        run: code/vouch/scripts/journeys --wire
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -66,3 +111,30 @@ jobs:
           node scripts/test-build.mjs
           node scripts/build.mjs --check
           node scripts/build.mjs
+
+      - name: Simulator build, Debug
+        env:
+          APP_DIR: code/vouch
+          APP_ROOT: VouchApp
+          SCHEME: Vouch
+        run: |
+          set -euo pipefail
+          LN=code/vouch/.lake/packages/leannative/framework/native/ci
+          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LN/build-ios" Debug iossim
+          "$LN/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/Vouch.app"
+
+      - name: Simulator journey and strict journey-qa over its PNGs
+        run: DERIVED_DATA="$CI_RESULTS/DerivedData" code/vouch/scripts/journeys
+
+      - name: Upload journey evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: journey-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci/
+            !${{ runner.temp }}/ci/DerivedData/
+          if-no-files-found: warn
+          retention-days: 14
