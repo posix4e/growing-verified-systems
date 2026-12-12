@@ -5,13 +5,14 @@ import LeanNative.TagDeriving
 import VouchApp.App
 import VouchJourneys.Harness
 
-/-! # VouchJourneys: End-to-end English Journeys against a real `vouch-cosigner` TCP process
+/-! # VouchJourneys: one long English journey against a real `vouch-cosigner` TCP process
 
-One source of truth generates four verification artifacts:
-1. Fast headless `--wire` check + `coverage.json` across `Msg`, `Cmd`, and shell capabilities;
-2. Living Markdown specification (`vouch-journeys --spec <dir> --spec-out SPEC.md`);
-3. Real iOS Simulator glass execution (`framework/native/ci/ui-tests`);
-4. Multimodal Journey QA audit (`framework/native/ci/journey-qa`). -/
+The same journey runs headless (`LEANNATIVE_DRIVER=wire`: the app's own `update` and `view`) and on the iOS
+Simulator (`framework/native/ci/ui-tests`), against one `vouch-cosigner` the whole run shares. One source gives:
+1. the headless run and its `coverage.json` across `Msg`, `Cmd`, and shell capabilities;
+2. the living specification (`vouch-journeys --spec <dir>`), committed as `SPEC.md`;
+3. the Simulator run with its PNG checkpoints and recording;
+4. the evidence audit (`framework/native/ci/journey-qa --backend heuristic`, strict). -/
 
 deriving instance LeanNative.Tag for VouchApp.Host, VouchApp.Msg, VouchApp.Cmd
 
@@ -22,206 +23,131 @@ def taggedApp : Native.App VouchApp.Model VouchApp.Msg VouchApp.Cmd VouchApp.Hos
   VouchApp.mkApp Native.Tagging.derived
 
 -- #region walking_skeleton_journey
-def walkingSkeleton : Journey :=
-  journey "Walking skeleton: Alice creates a vault and co-signs her first spend"
-    "Alice configures a 2-of-2 vault with rolling-window and lifetime limits, authenticates with Face ID, and receives a MAC-tagged co-signature from the live co-signer."
+def aliceVault : Journey :=
+  journey "Alice runs a co-signed vault from her first spend to a lost co-signer"
+    "Alice creates a 2-of-2 vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with a MAC-tagged co-signature from the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies."
+    (slug := "alice-vault")
   where
-    step "Alice creates a vault with per-spend, rolling-window, and lifetime caps" do
-      launchWithFreshCosigner
+    step "Alice creates 'Alice Treasury' with caps '100', '250' per '10' blocks and '300'" do
+      launchVouch
       enter "Alice Treasury" into "Vault name"
       enter "100" into "Max per spend"
       enter "250" into "Window cap"
       enter "10" into "Window blocks"
-      enter "500" into "Lifetime cap"
+      enter "300" into "Lifetime cap"
       click "Create vault"
-      see "Co-signer" is "Connected"
-      see "Owner key" is "Stored in Keychain"
       see "Status" is "Vault Alice Treasury ready"
+      see "Owner key" is "Stored in Keychain"
+      see "Co-signer" is "Connected"
+      see "Lifetime spend" is "0 of 300"
       see "Window spend" is "0 of 250"
-      see "Lifetime spend" is "0 of 500"
       checkpoint "01-vault-ready"
-        "Alice Treasury shows Window spend 0 of 250, Lifetime spend 0 of 500, and Connected co-signer"
+        "'Alice Treasury' shows a 'Window spend' cap 'of 250' and a 'Lifetime spend' cap of '300'"
 
-    step "Alice approves 60 sats to bc1q-bob at block 100 behind Face ID" do
+    step "Face ID and the co-signer approve '60' to 'bc1q-bob' at block '100'" do
       enter "bc1q-bob" into "Recipient"
       enter "60" into "Amount"
       enter "100" into "Block height"
       click "Approve with Face ID"
-      see "Status" is "Approved 60 sats to bc1q-bob"
       see "Window spend" is "60 of 250"
-      see "Lifetime spend" is "60 of 500"
+      see "Lifetime spend" is "60 of 300"
       see "Last block" is "100"
       see "Approved spends" is "1"
       seePrefix "Co-signer" "Co-signed (mac-"
-      checkpoint "02-first-spend-approved"
-        "Alice Treasury shows Approved 60 sats to bc1q-bob with Window spend 60 of 250 and Lifetime spend 60 of 500"
+      see "Status" is "Approved 60 sats to bc1q-bob"
+      themedCheckpoint "02-first-spend-approved"
+        "'Last block' reads '100' and 'Status' reads 'Approved 60 sats to' 'bc1q-bob'"
 -- #endregion walking_skeleton_journey
 
--- #region rolling_window_journey
-def rollingWindowAndLifetime : Journey :=
-  journey "Rolling window blocks a burst, then frees budget as blocks advance while lifetime cap holds"
-    "Spends inside the 10-block window accumulate against the 250-sat window cap; advancing past 10 blocks expires old window spends without ever resetting the 350-sat lifetime ceiling."
-  where
-    step "Alice opens a vault with a 250-sat 10-block window and a 350-sat lifetime cap" do
-      launchWithFreshCosigner
-      enter "Rolling Vault" into "Vault name"
-      enter "100" into "Max per spend"
-      enter "250" into "Window cap"
-      enter "10" into "Window blocks"
-      enter "350" into "Lifetime cap"
-      click "Create vault"
-      see "Window spend" is "0 of 250"
-      see "Lifetime spend" is "0 of 350"
-
-    step "Two 100-sat spends at blocks 10 and 12 fill 200 of 250 in the rolling window" do
-      enter "bc1q-ops-1" into "Recipient"
+-- #region rolling_window_steps
+    step "'100' to 'bc1q-ops' at block '102' fills '160 of 250', and '100' more at block '109' is 'Refused: exceeds rolling window cap'" do
+      enter "bc1q-ops" into "Recipient"
       enter "100" into "Amount"
-      enter "10" into "Block height"
+      enter "102" into "Block height"
       click "Approve with Face ID"
-      see "Window spend" is "100 of 250"
-      enter "bc1q-ops-2" into "Recipient"
-      enter "100" into "Amount"
-      enter "12" into "Block height"
-      click "Approve with Face ID"
-      see "Window spend" is "200 of 250"
-      see "Lifetime spend" is "200 of 350"
-
-    step "A 60-sat spend at block 19 breaches the 250-sat window cap and is refused" do
+      see "Window spend" is "160 of 250"
       enter "bc1q-burst" into "Recipient"
-      enter "60" into "Amount"
-      enter "19" into "Block height"
+      enter "100" into "Amount"
+      enter "109" into "Block height"
       click "Approve with Face ID"
-      see "Status" is "Refused: exceeds rolling window cap"
-      see "Window spend" is "200 of 250"
-      see "Lifetime spend" is "200 of 350"
+      see "Window spend" is "160 of 250"
+      see "Lifetime spend" is "160 of 300"
       see "Approved spends" is "2"
+      see "Status" is "Refused: exceeds rolling window cap"
       checkpoint "03-window-burst-refused"
-        "Rolling Vault shows Refused: exceeds rolling window cap with Window spend 200 of 250"
+        "'Last block' stays '102' and 'Status' reads 'Refused: exceeds' 'rolling window cap'"
+-- #endregion rolling_window_steps
 
-    step "At block 20 the block-10 spend expires, freeing budget for a 90-sat spend" do
-      enter "bc1q-rollover" into "Recipient"
-      enter "90" into "Amount"
-      enter "20" into "Block height"
-      click "Approve with Face ID"
-      see "Status" is "Approved 90 sats to bc1q-rollover"
-      see "Window spend" is "190 of 250"
-      see "Lifetime spend" is "290 of 350"
-      see "Approved spends" is "3"
-      checkpoint "04-window-rollover-approved"
-        "Rolling Vault shows Approved 90 sats to bc1q-rollover with Window spend 190 of 250 and Lifetime spend 290 of 350"
-
-    step "Even after another window expires at block 40, a 70-sat spend is refused by the 350-sat lifetime cap" do
-      enter "bc1q-drain" into "Recipient"
-      enter "70" into "Amount"
-      enter "40" into "Block height"
-      click "Approve with Face ID"
-      see "Status" is "Refused: exceeds lifetime vault cap"
-      see "Lifetime spend" is "290 of 350"
-      see "Approved spends" is "3"
-      checkpoint "05-lifetime-cap-refused"
-        "Rolling Vault shows Refused: exceeds lifetime vault cap with Lifetime spend 290 of 350"
--- #endregion rolling_window_journey
-
--- #region policy_bouncer_journey
-def policyBouncerRefusals : Journey :=
-  journey "Policy bouncer refuses zero amounts, backward blocks, and per-spend breaches without moving the ledger"
-    "After one valid spend anchors the ledger at block 50, the co-signer rejects zero-value, non-monotone block, and over-limit single spends while keeping totals unchanged."
-  where
-    step "Alice creates a vault and records a 40-sat spend at block 50" do
-      launchWithFreshCosigner
-      enter "Bouncer Vault" into "Vault name"
-      enter "100" into "Max per spend"
-      enter "250" into "Window cap"
-      enter "10" into "Window blocks"
-      enter "500" into "Lifetime cap"
-      click "Create vault"
-      enter "bc1q-seed" into "Recipient"
-      enter "40" into "Amount"
-      enter "50" into "Block height"
-      click "Approve with Face ID"
-      see "Window spend" is "40 of 250"
-      see "Last block" is "50"
-      see "Approved spends" is "1"
-
-    step "A zero-amount spend is refused without changing the ledger" do
+-- #region policy_bouncer_steps
+    step "Amount '0', block '101' after '102', and '101' over the per-spend cap are each turned away, and 'Approved spends' stays '2'" do
       enter "bc1q-zero" into "Recipient"
       enter "0" into "Amount"
-      enter "50" into "Block height"
+      enter "109" into "Block height"
       click "Approve with Face ID"
       see "Status" is "Refused: spend amount must be greater than zero"
-      see "Lifetime spend" is "40 of 500"
-      see "Approved spends" is "1"
-
-    step "A spend claiming block 49 below last block 50 is refused" do
       enter "bc1q-rewind" into "Recipient"
       enter "20" into "Amount"
-      enter "49" into "Block height"
+      enter "101" into "Block height"
       click "Approve with Face ID"
       see "Status" is "Refused: block height moved backward"
-      see "Last block" is "50"
-      see "Lifetime spend" is "40 of 500"
-
-    step "A 101-sat spend above the 100-sat per-spend cap is refused" do
       enter "bc1q-oversize" into "Recipient"
       enter "101" into "Amount"
-      enter "51" into "Block height"
+      enter "109" into "Block height"
       click "Approve with Face ID"
+      see "Window spend" is "160 of 250"
+      see "Lifetime spend" is "160 of 300"
+      see "Last block" is "102"
+      see "Approved spends" is "2"
       see "Status" is "Refused: exceeds max per spend"
-      see "Window spend" is "40 of 250"
-      see "Lifetime spend" is "40 of 500"
-      see "Approved spends" is "1"
-      checkpoint "06-policy-bouncer-refusals"
-        "Bouncer Vault shows Refused: exceeds max per spend with Lifetime spend 40 of 500 and Approved spends 1"
--- #endregion policy_bouncer_journey
+      checkpoint "04-policy-bouncer-refusals"
+        "'Last block' stays '102' and 'Status' reads 'Refused: exceeds' 'max per spend'"
+-- #endregion policy_bouncer_steps
 
--- #region fault_journey
-def faultsFailClosed : Journey :=
-  journey "Faults fail closed: cancelled Face ID and an offline co-signer never approve a spend"
-    "Device authentication failure and co-signer loss both fail closed: neither fault advances the ledger or records an approval."
-  where
-    step "Alice creates a vault while the co-signer is online" do
-      launchWithFreshCosigner
-      enter "Fail-Closed Vault" into "Vault name"
-      enter "100" into "Max per spend"
-      enter "250" into "Window cap"
-      enter "10" into "Window blocks"
-      enter "500" into "Lifetime cap"
-      click "Create vault"
-      see "Co-signer" is "Connected"
-      see "Approved spends" is "0"
+-- #region lifetime_steps
+    step "At block '110' the first spend has left the window, so '90' to 'bc1q-rollover' makes '190 of 250'" do
+      enter "bc1q-rollover" into "Recipient"
+      enter "90" into "Amount"
+      enter "110" into "Block height"
+      click "Approve with Face ID"
+      see "Approved spends" is "3"
+      see "Lifetime spend" is "250 of 300"
+      see "Window spend" is "190 of 250"
+      showTop
+      checkpoint "05-window-rollover-approved"
+        "'Window spend' reads '190 of 250', 'Lifetime spend' reads '250 of 300' and 'Last block' reads '110'"
 
-    if ← headless then
-      step "Cancelling Face ID blocks the spend locally before contacting the co-signer" do
-        failNext "auth"
-        enter "bc1q-unauthed" into "Recipient"
-        enter "50" into "Amount"
-        enter "10" into "Block height"
-        click "Approve with Face ID"
-        see "Status" is "Face ID cancelled"
-        see "Co-signer" is "Connected"
-        see "Window spend" is "0 of 250"
-        see "Approved spends" is "0"
+    step "At block '130' the window is empty, yet '60' to 'bc1q-drain' is 'Refused: exceeds lifetime vault cap'" do
+      enter "bc1q-drain" into "Recipient"
+      enter "60" into "Amount"
+      enter "130" into "Block height"
+      click "Approve with Face ID"
+      see "Window spend" is "190 of 250"
+      see "Lifetime spend" is "250 of 300"
+      see "Last block" is "110"
+      see "Approved spends" is "3"
+      see "Status" is "Refused: exceeds lifetime vault cap"
+      checkpoint "06-lifetime-cap-refused"
+        "'Last block' stays '110' and 'Status' reads 'Refused: exceeds' 'lifetime vault cap'"
+-- #endregion lifetime_steps
 
-    step "Stopping the co-signer process makes the next spend fail closed as unreachable" do
-      stopActiveCosigner
+-- #region fault_steps
+    step "With the co-signer process stopped, '50' at block '131' fails closed as 'Co-signer unreachable'" do
+      stopCosigner
       enter "bc1q-offline" into "Recipient"
       enter "50" into "Amount"
-      enter "10" into "Block height"
+      enter "131" into "Block height"
       click "Approve with Face ID"
-      see "Status" is "Co-signer unreachable"
+      see "Window spend" is "190 of 250"
+      see "Lifetime spend" is "250 of 300"
+      see "Last block" is "110"
+      see "Approved spends" is "3"
       see "Co-signer" is "Unreachable"
-      see "Window spend" is "0 of 250"
-      see "Lifetime spend" is "0 of 500"
-      see "Approved spends" is "0"
-      checkpoint "07-offline-cosigner-fails-closed"
-        "Fail-Closed Vault shows Co-signer unreachable and Unreachable with Window spend 0 of 250 and Approved spends 0"
--- #endregion fault_journey
+      see "Status" is "Co-signer unreachable"
+      themedCheckpoint "07-offline-cosigner-fails-closed"
+        "'Last block' stays '110', 'Co-signer' reads 'Unreachable' and 'Status' reads 'Co-signer' 'unreachable'"
+-- #endregion fault_steps
 
-def allJourneys : List Journey :=
-  [ walkingSkeleton
-  , rollingWindowAndLifetime
-  , policyBouncerRefusals
-  , faultsFailClosed ].map withManagedCosigner
+def allJourneys : List Journey := [aliceVault]
 
 end VouchJourneys
 
@@ -230,4 +156,4 @@ def main (args : List String) : IO UInt32 := do
     LeanNative.Journey.main VouchJourneys.allJourneys args
       (wire := some (LeanNative.Journey.Wire.app VouchJourneys.taggedApp))
   finally
-    VouchJourneys.cleanupActiveCosigner
+    VouchJourneys.cleanupCosigner
