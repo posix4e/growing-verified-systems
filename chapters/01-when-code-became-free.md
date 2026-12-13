@@ -50,9 +50,9 @@ To close those gaps, we keep GOOS's outside-in flow and expand its two loops int
 
 | Loop | When It Runs | What It Catches | Concrete Artifacts |
 |---|---|---|---|
-| **Outer: English Journeys & Journey QA** | Every PR and release | Broken end-to-end flows, network/UI mismatches, rendered glitches on glass | Hybrid English UI journeys (`--wire` + simulator), fault journeys, `SPEC.md` (`--spec`), stitched video, `evidence.json`, `journey-qa` audit + negative control |
+| **Outer: English Journeys & Journey QA** | Every PR and release | Broken end-to-end flows, network/UI mismatches, rendered glitches on glass | Hybrid English UI journeys on the iOS Simulator, fault journeys, the `SPEC.md` a passing run writes, stitched video, `evidence.json`, `journey-qa` audit + negative control |
 | **Middle: Invariants & Gates** | Every `lake build` | Violated state or command-origin invariants, `sorry` or `implemented_by` escapes, leaked dependencies | Lean 4 `Spec`/`CmdSpec` proofs, `#assert_axioms`, `#assert_all_axioms` + `negative/check.sh`, `check-core`, `check-no-swift` |
-| **Inner: Oracles, Fuzzing & CRAP** | Every edit and PR | Disagreements between independent implementations, untested complex branches, timing leaks | `VouchOracle` + `vouch-fuzz`; planned: [`leancov`](https://github.com/LeanNative/leancov) branch coverage & Cognitive CRAP, AST mutation, `CtCheck leak` |
+| **Inner: Oracles, Fuzzing & CRAP** | Every edit and PR | Disagreements between independent implementations, untested complex branches, timing leaks | `VouchOracle` + `vouch-fuzz`, and a [`leancov`](https://github.com/LeanNative/leancov) branch-coverage report over the suites and the Simulator journey; planned: coverage and Cognitive CRAP gates, AST mutation, `CtCheck leak` |
 
 Notice what drops out of this picture: mocking your own core logic. When your state machine, wire parser, and UI model are pure functions in Lean 4, you run tests, invariants, and clean-room oracles straight against the real definitions. Only hardware, storage, and networks sit behind thin adapters, and we test those against real local processes, real simulators, and adversarial "lying device" harnesses.
 
@@ -139,7 +139,7 @@ That design also illustrates our verification split cleanly:
 
 | Category in Vouch | What It Covers | How We Verify It |
 |---|---|---|
-| **Shown by example** | Creating a vault, setting limits, Face ID approval flows, rolling-window budget and history screens, clear refusal messages, window expiry, fault handling (cancelled biometrics, offline co-signer, bad attestation) | Hybrid English journeys (`--wire` + simulator), fault journeys, `SPEC.md` (`--spec`), `journey-qa` visual audit + negative control, generated product site |
+| **Shown by example** | Creating a vault, setting limits, Face ID approval flows, rolling-window budget and history screens, clear refusal messages, window expiry, fault handling (offline co-signer, bad attestation) | Hybrid English journeys on the iOS Simulator, fault journeys, the `SPEC.md` a passing run writes, `journey-qa` visual audit + negative control, generated product site. A cancelled Face ID cannot be forced on the Simulator, so it is not shown there: `vouch-test`'s app-session rules and the command-origin theorem cover it |
 | **Proved for every input** | `Safe` over all approved spends (`approvals_safe`), wire codec round-trips, UI coherence and Face ID command origin (`Spec` / `CmdSpec`), bounded enclave drivers, constant-time Ed25519 equal to its specification | Lean proofs + `#assert_axioms` / `#assert_all_axioms`; `@[secret]` / `@*` ownership contracts; drivers also run against lying devices (`DriverTest`) |
 | **Checked on the build** | Zero per-app Swift, minimal linked frameworks, a core that imports zero UI/IO (`check-core`), zero `implemented_by`/`extern`/`unsafe` swaps (`negative/check.sh`), no secret branch, address, `-O3` wipe elision, or `%rsp` stack residue in linked machine bytes, release-mode isolation | `check-core`, `check-no-swift`, `check-frameworks`, `#assert_all_axioms`, `Mini/Constant`, `Lean -> C -> Asm -> Lean` binary audit, Valgrind `CtCheck` + `leak` / `dudect`, `test-mode-check` |
 
@@ -320,7 +320,7 @@ To slam both escape hatches shut, `Gate.lean` runs `#assert_axioms` on our publi
 
 And because we never trust a gate without a negative control, `code/vouch/negative/check.sh` compiles four deliberate cheats—a `sorry` theorem, a `sorry` definition, a custom `axiom`, and an `@[implemented_by]` swap—and fails CI unless `#assert_all_axioms` rejects all four.
 
-Alongside the proofs, we grow Vouch outside-in through executable specifications that emit `code/vouch/SPEC.md` directly from passing runs (`--spec`). Every bullet describes an observable user and policy guarantee in plain English—from creating a vault and co-signing behind Face ID to refusing window bursts, freeing expired rolling-window budget, and failing closed when biometrics or the network drop.
+Alongside the proofs, we grow Vouch outside-in through an executable specification: a passing Simulator run of the journey writes `SPEC.md`, and CI requires `code/vouch/SPEC.md` to equal it. Every bullet describes an observable user and policy guarantee in plain English—from creating a vault and co-signing behind Face ID to refusing window bursts, freeing expired rolling-window budget, and failing closed when the co-signer is lost.
 
 ---
 

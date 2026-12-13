@@ -3,12 +3,12 @@ import LeanNative.Journey
 import LeanNative.Journey.English
 import VouchCore.Wire
 
-/-! # VouchJourneys.Harness: Ephemeral `vouch-cosigner` OS process lifecycle for journeys
+/-! # VouchJourneys.Harness: one real `vouch-cosigner` shared by the whole run
 
-Spawns the real `vouch-cosigner` binary on `127.0.0.1:0`, waits until it answers a framed
-`VouchCore.WireReq.ping` with `WireResp.pong`, and provides an idempotent `stop` reaper guaranteed
-to terminate and `wait` the child process in `try ... finally` (or mid-journey to test an offline
-co-signer). -/
+Spawns the real `vouch-cosigner` binary on `127.0.0.1:0` the first time a journey launches the app, waits until
+it answers a framed `VouchCore.WireReq.ping` with `WireResp.pong`, and keeps that one process for every journey
+in the run. `stopCosigner` kills it mid-journey (the offline co-signer
+step); `cleanupCosigner` reaps it whenever the run ends, passed or not. -/
 
 namespace VouchJourneys
 open Std.Async LeanNative LeanNative.Journey LeanNative.Journey.English VouchCore
@@ -17,8 +17,7 @@ structure RunningCosigner where
   port : UInt16
   stop : IO Unit
 
-initialize harnessSeq : IO.Ref Nat ← IO.mkRef 0
-initialize activeCosigner : IO.Ref (Option RunningCosigner) ← IO.mkRef none
+initialize sharedCosigner : IO.Ref (Option RunningCosigner) ← IO.mkRef none
 
 private def awaitOp (op : IO (IO.Promise (Except IO.Error α))) (timeoutMs : Nat := 3000) : IO α := do
   let done := (← op).result?
@@ -68,9 +67,7 @@ def findCosignerBinary : IO System.FilePath := do
 
 def spawnCosigner : IO RunningCosigner := do
   let bin ← findCosignerBinary
-  let seq ← harnessSeq.modifyGet fun n => (n + 1, n + 1)
-  let now ← IO.monoMsNow
-  let portFile : System.FilePath := s!"/tmp/vouch-cosigner-{now}-{seq}.port"
+  let portFile : System.FilePath := s!"/tmp/vouch-cosigner-{← IO.monoMsNow}-{← IO.rand 0 999999999}.port"
   try IO.FS.removeFile portFile catch _ => pure ()
   let child ← IO.Process.spawn
     { cmd := bin.toString
@@ -112,31 +109,35 @@ def spawnCosigner : IO RunningCosigner := do
     stop
     throw e
 
-def cleanupActiveCosigner : IO Unit := do
-  if let some cs ← activeCosigner.get then
-    activeCosigner.set none
+/-- The run's one `vouch-cosigner`, spawned on first use. -/
+def cosigner : IO RunningCosigner := do
+  match ← sharedCosigner.get with
+  | some cs => return cs
+  | none =>
+    let cs ← spawnCosigner
+    sharedCosigner.set (some cs)
+    return cs
+
+/-- Reaps the run's `vouch-cosigner`, if one is running. -/
+def cleanupCosigner : IO Unit := do
+  if let some cs ← sharedCosigner.get then
+    sharedCosigner.set none
     cs.stop
 
-/-- Spawns a fresh `vouch-cosigner` process on an ephemeral localhost port and launches `VouchApp` pointed at it. -/
-def launchWithFreshCosigner : UI Unit := do
-  cleanupActiveCosigner
-  let cs ← spawnCosigner
-  (activeCosigner.set (some cs) : IO Unit)
-  let simEnv := if (← headless) then [] else [("VOUCH_SIM_E2E_AUTH", "1")]
-  launchEnv ([("VOUCH_COSIGNER_PORT", s!"{cs.port}")] ++ simEnv)
+/-- Launches `VouchApp` pointed at the run's `vouch-cosigner`. The Simulator's passcode prompt is one no journey
+can answer, so `VOUCH_SIM_E2E_AUTH=1` has the app answer `auth` itself. -/
+def launchVouch : UI Unit := do
+  let cs ← cosigner
+  launchEnv [("VOUCH_COSIGNER_PORT", s!"{cs.port}"), ("VOUCH_SIM_E2E_AUTH", "1")]
 
-/-- Stops and reaps the active `vouch-cosigner` process mid-journey to test an offline co-signer. -/
-def stopActiveCosigner : UI Unit := do
-  recordAction "stopActiveCosigner"
-  cleanupActiveCosigner
+/-- Kills the run's `vouch-cosigner` mid-journey: the app's next call finds nobody listening. -/
+def stopCosigner : UI Unit := do
+  recordAction "stopCosigner"
+  cleanupCosigner
 
-/-- Wraps a `Journey` so its spawned `vouch-cosigner` is always reaped even on test failure. -/
-def withManagedCosigner (j : LeanNative.Journey) : LeanNative.Journey :=
-  { j with
-    run := fun d => do
-      try
-        j.run.run d
-      finally
-        cleanupActiveCosigner }
+/-- Scrolls the vault screen back to its budget rows, so the next checkpoint shows them. -/
+def showTop : UI Unit := do
+  recordAction "showTop"
+  unless ← scrollTo (.labeled "Window spend") do failure "the budget rows cannot be scrolled into view"
 
 end VouchJourneys

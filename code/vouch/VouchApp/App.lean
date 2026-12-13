@@ -123,11 +123,8 @@ def wrapEffectsForSim (fx : Effects Host) : IO (Effects Host) := do
   else
     return fx
 
-def mkApp (tagging : Tagging Msg Cmd := {}) : Native.App Model Msg Cmd Host :=
+def app : Native.App Model Msg Cmd Host :=
   { toCmdApp := cmdApp
-    perform := fun c fx => do perform c (← wrapEffectsForSim fx)
-    tagging := tagging }
-
-def app : Native.App Model Msg Cmd Host := mkApp
+    perform := fun c fx => do perform c (← wrapEffectsForSim fx) }
 
 end VouchApp

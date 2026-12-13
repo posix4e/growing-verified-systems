@@ -1,0 +1,31 @@
+#!/bin/bash
+# LeanNative is pinned in three files, and every pin must name one commit: lakefile.toml's `rev`,
+# lake-manifest.json's `rev` and `inputRev`, and in .github/workflows/ci.yml the commit the reusable workflow is
+# called at (`uses: …/ios-app.yml@<commit>`) and its `leannative:` input. That workflow checks its input against
+# the manifest itself; nothing else would notice a `uses:` left behind, or a lakefile and manifest that differ.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORKFLOW="${1:-$ROOT/../../.github/workflows/ci.yml}"
+/usr/bin/python3 - "$ROOT" "$WORKFLOW" <<'PY'
+import json, pathlib, re, sys
+root, workflow = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+pins = {}
+for p in json.loads((root / "lake-manifest.json").read_text())["packages"]:
+    if p["name"] == "leannative":
+        pins["lake-manifest.json rev"] = p["rev"]
+        pins["lake-manifest.json inputRev"] = p["inputRev"]
+block = re.search(r'\[\[require\]\]\s*\nname = "leannative"\n(?:(?!\[\[).*\n)*', (root / "lakefile.toml").read_text())
+rev = re.search(r'^rev = "([^"]+)"$', block.group(0), re.M) if block else None
+pins["lakefile.toml rev"] = rev.group(1) if rev else None
+text = workflow.read_text()
+uses = re.findall(r"^\s*uses:\s*LeanNative/leannative/\.github/workflows/ios-app\.yml@(\S+)\s*$", text, re.M)
+given = re.findall(r"^\s*leannative:\s*(\S+)\s*$", text, re.M)
+pins[f"{workflow.name} uses: ios-app.yml@"] = uses[0] if len(uses) == 1 else None
+pins[f"{workflow.name} leannative:"] = given[0] if len(given) == 1 else None
+for where, pin in pins.items():
+    print(f"{where}: {pin}")
+values = set(pins.values())
+if len(pins) != 5 or None in values or len(values) != 1 or not re.fullmatch(r"[0-9a-f]{40}", next(iter(values))):
+    sys.exit("check-pin: LeanNative must be pinned at one full commit in all five places")
+print("check-pin: OK")
+PY

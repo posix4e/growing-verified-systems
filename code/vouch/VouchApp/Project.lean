@@ -17,5 +17,5 @@ def manifest : Manifest where
   ]
   uiTests := some { sources := [] }
 
-def main := manifest.main
+def main (args : List String) : IO UInt32 := manifest.main args
 -- #endregion app_manifest

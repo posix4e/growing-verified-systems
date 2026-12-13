@@ -31,7 +31,7 @@ code/vouch/
 ├── VouchOracle/      Second, unpruned-history & wire oracle
 │                     (Shares zero imports or helpers with VouchCore; feeds vouch-fuzz)
 └── VouchJourneys/    Outside-in hybrid English journeys spawning real vouch-cosigner
-                      (Runs headless via --wire, on iOS Simulator, and emits SPEC.md)
+                      (Runs on the iOS Simulator; a passing run emits SPEC.md)
 ```
 
 Each seam has an architectural promise enforced mechanically rather than by code-review politeness:
@@ -42,7 +42,7 @@ Each seam has an architectural promise enforced mechanically rather than by code
 | **`VouchCosigner`** | Ephemeral/localhost TCP socket framing (`vouch-cosigner`) | Policy branches of its own; any state transition outside `handleBytes` | 50-line wrapper exercised end-to-end by `vouch-journeys` |
 | **`VouchApp`** | Elm `Model`/`Msg`/`Cmd`/`Host`, visible-English `view`, `Project.lean` manifest, `Spec.lean` proofs | Per-app Swift, undeclared Apple frameworks, unauthenticated co-sign commands | `check-no-swift`, `check-frameworks`, `VouchApp/Spec.lean` + `#assert_all_axioms` |
 | **`VouchOracle`** | Unpruned history replay (`evalFromHistory`) and independent cursor-based wire codec (`oracleHandleBytes`) | Any import or helper from `Vouch`, `VouchCore`, or `LeanNative` | `scripts/check-core` + `vouch-fuzz` |
-| **`VouchJourneys`** | Hybrid English + Visible-English DSL stories, fault injection, `--spec` living documentation | In-memory policy mocks or synthetic `Ids.lean` hooks where visible labels belong | Real spawned `vouch-cosigner` process + `SPEC.md` CI diff + `journey-qa` |
+| **`VouchJourneys`** | Hybrid English + Visible-English DSL stories, fault injection, `SPEC.md` living documentation | In-memory policy mocks or synthetic `Ids.lean` hooks where visible labels belong | Real spawned `vouch-cosigner` process + `SPEC.md` CI diff + `journey-qa` |
 
 Look closely at `scripts/check-core`. Humans and coding agents alike love convenience imports: when an oracle needs LEB128 varints or a window-expiry predicate, the path of least resistance is `import VouchCore.Policy` and reusing `live` or `encodeNat`. The instant an oracle shares a helper with the engine under test, differential fuzzing goes blind to any bug inside that shared helper. So `scripts/check-core` strips comments from every `.lean` file in `VouchCore/` and `VouchOracle/` and fails the build if `VouchCore` mentions `IO`, `Std.Async`, `System`, `LeanNative`, `sorry`, `unsafe`, `@[extern]`, or `@[implemented_by]`, or if `VouchOracle` imports anything outside `VouchOracle` itself.
 
@@ -54,46 +54,47 @@ In classic GOOS, Chapter 4 begins by writing an end-to-end failing test for the 
 
 Notice two choices we make before `VouchApp` even exists:
 
-1. **No mocked co-signer.** Before launching the app, the journey harness spawns the compiled `vouch-cosigner` executable as a real child OS process bound to `127.0.0.1` on an ephemeral port (`--port 0 --port-file ...`), passes that port into the app environment, and tears the process down inside a `try ... finally` block so failed runs never leak background daemons.
+1. **No mocked co-signer.** The first time a journey launches the app (`launchVouch`), the journey harness spawns the compiled `vouch-cosigner` executable as a real child OS process bound to `127.0.0.1` on an ephemeral port (`--port 0 --port-file ...`), passes that port into the app environment, keeps that one process for the rest of the run, and tears it down inside a `try ... finally` block so failed runs never leak background daemons.
 2. **No `Ids.lean` test-hook clutter.** Every text field, button, and budget readout is addressed by the exact visible English label a human or iOS VoiceOver user sees on screen (`"Vault name"`, `"Max per spend"`, `"Window cap"`, `"Window blocks"`, `"Lifetime cap"`, `"Create vault"`, `"Recipient"`, `"Amount"`, `"Block height"`, `"Approve with Face ID"`, `"Window spend"`, `"Lifetime spend"`). We will examine how `LeanNative`'s UIKit renderer and English Journey DSL make that work under the hood in Chapter 7; right now, pay attention to how clearly the outer test drives our domain boundaries.
 
-When we first write our walking-skeleton journey in `VouchJourneys/Main.lean`, Alice creates `"Alice Treasury"` with a `100`-sat per-spend cap, a `250`-sat cap per `10`-block rolling window, and a `500`-sat lifetime cap, then approves a `60`-sat spend to `"bc1q-bob"` at block `100` behind Face ID:
+When we first write our walking-skeleton journey in `VouchJourneys/Main.lean`, Alice creates `"Alice Treasury"` with a `100`-sat per-spend cap, a `250`-sat cap per `10`-block rolling window, and a `300`-sat lifetime cap, then approves a `60`-sat spend to `"bc1q-bob"` at block `100` behind Face ID. These are the first two steps of what becomes Vouch's one long journey in Chapter 7; the steps after them were added as the policy grew:
 
 <!-- snippet: code/vouch/VouchJourneys/Main.lean#walking_skeleton_journey -->
 ```lean
-def walkingSkeleton : Journey :=
-  journey "Walking skeleton: Alice creates a vault and co-signs her first spend"
-    "Alice configures a 2-of-2 vault with rolling-window and lifetime limits, authenticates with Face ID, and receives a MAC-tagged co-signature from the live co-signer."
+def aliceVault : Journey :=
+  journey "Alice runs a co-signed vault from her first spend to a lost co-signer"
+    "Alice creates a 2-of-2 vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with a MAC-tagged co-signature from the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies."
+    (slug := "alice-vault")
   where
-    step "Alice creates a vault with per-spend, rolling-window, and lifetime caps" do
-      launchWithFreshCosigner
+    step "Alice creates 'Alice Treasury' with caps '100', '250' per '10' blocks and '300'" do
+      launchVouch
       enter "Alice Treasury" into "Vault name"
       enter "100" into "Max per spend"
       enter "250" into "Window cap"
       enter "10" into "Window blocks"
-      enter "500" into "Lifetime cap"
+      enter "300" into "Lifetime cap"
       click "Create vault"
-      see "Co-signer" is "Connected"
-      see "Owner key" is "Stored in Keychain"
       see "Status" is "Vault Alice Treasury ready"
+      see "Owner key" is "Stored in Keychain"
+      see "Co-signer" is "Connected"
+      see "Lifetime spend" is "0 of 300"
       see "Window spend" is "0 of 250"
-      see "Lifetime spend" is "0 of 500"
       checkpoint "01-vault-ready"
-        "Alice Treasury shows Window spend 0 of 250, Lifetime spend 0 of 500, and Connected co-signer"
+        "'Alice Treasury' shows 'Window spend' '0 of 250' and a 'Lifetime spend' cap of '300'"
 
-    step "Alice approves 60 sats to bc1q-bob at block 100 behind Face ID" do
+    step "Face ID and the co-signer approve '60' to 'bc1q-bob' at block '100'" do
       enter "bc1q-bob" into "Recipient"
       enter "60" into "Amount"
       enter "100" into "Block height"
       click "Approve with Face ID"
-      see "Status" is "Approved 60 sats to bc1q-bob"
       see "Window spend" is "60 of 250"
-      see "Lifetime spend" is "60 of 500"
+      see "Lifetime spend" is "60 of 300"
       see "Last block" is "100"
       see "Approved spends" is "1"
       seePrefix "Co-signer" "Co-signed (mac-"
-      checkpoint "02-first-spend-approved"
-        "Alice Treasury shows Approved 60 sats to bc1q-bob with Window spend 60 of 250 and Lifetime spend 60 of 500"
+      see "Status" is "Approved 60 sats to bc1q-bob"
+      themedCheckpoint "02-first-spend-approved"
+        "'Last block' reads '100' and 'Status' reads 'Approved 60 sats to' 'bc1q-bob'"
 ```
 
 Before our seams exist, that journey fails on line one. Look at how cleanly it dictates the exact list of components we need to grow—and nothing extra:
@@ -351,10 +352,10 @@ def manifest : Manifest where
   ]
   uiTests := some { sources := [] }
 
-def main := manifest.main
+def main (args : List String) : IO UInt32 := manifest.main args
 ```
 
-Because `uses` lists only `"auth"` (Face ID / `LocalAuthentication`) and `"keychain.*"`, `LeanNative`'s build checks (`check-no-swift` and `check-frameworks`) reject any stray Swift file or undeclared Apple framework automatically.
+Because `uses` lists only `"auth"` (Face ID / `LocalAuthentication`) and `"keychain.*"`, `LeanNative`'s build checks (`check-no-swift` and `check-frameworks`) reject any stray Swift file or undeclared Apple framework automatically. `main` takes its argument explicitly, rather than being written `def main := manifest.main`, because LeanCov (Chapter 7) adds its coverage start-up to every `main` in the copy it instruments, and needs `main` written with its argument to do that ([leannative #125](https://github.com/LeanNative/leannative/pull/125)).
 
 Inside `VouchApp/Core.lean`, we keep the entire Elm loop—`Model`, `Msg`, `Cmd`, `Host`, `update`, `cmds`, and `view`—100% pure so our theorems can inspect every transition without mocking I/O. Notice `ApprovalPhase` inside `Model`:
 
@@ -696,7 +697,7 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit :=
         fx.post .cosignerOffline
 ```
 
-Now for the middle loop. Our walking-skeleton journey tests one happy approval, and our fault journey will test one cancelled Face ID prompt. What guarantees that six chapters from now, an engineer or coding agent adding a "Retry Last Spend" shortcut cannot emit `Cmd.cosignApprove` straight from a button tap without going through Face ID, or forge a `.host` message from a UI control, or display an `approvedSpends` list that violates `VouchCore.Safe`?
+Now for the middle loop. Our walking-skeleton journey tests one happy approval, and `vouch-test` checks what one cancelled Face ID prompt does to the model. What guarantees that six chapters from now, an engineer or coding agent adding a "Retry Last Spend" shortcut cannot emit `Cmd.cosignApprove` straight from a button tap without going through Face ID, or forge a `.host` message from a UI control, or display an `approvedSpends` list that violates `VouchCore.Safe`?
 
 We state and prove all three obligations in `VouchApp/Spec.lean`. First, `Inv` couples `ApprovalPhase` and `biometricVerified` (`authGate`) with `Tracks` and `Safe` over `m.approvedSpends`, while `Target` forbids any view control from dispatching a `.host` answer or firing action buttons out of phase:
 
@@ -922,15 +923,15 @@ lake build
 ./scripts/check-core
 ./.lake/build/bin/vouch-test
 ./.lake/build/bin/vouch-fuzz
-LEANNATIVE_DRIVER=wire ./.lake/build/bin/vouch-journeys --spec /tmp/vouch-wire --spec-out SPEC.md
+./scripts/journeys
 ```
 
-In a handful of seconds on a laptop—before booting an iOS Simulator, and before writing a single feature beyond our minimal co-signing slice—look at what that sequence proves and checks:
+Everything but the last line takes a handful of seconds on a laptop. The last builds the Debug app and runs the journey on an iPhone simulator, about two minutes here once the app has been built before; there is no headless mode to run it in instead (Chapter 7 says why). Before writing a single feature beyond our minimal co-signing slice, look at what that sequence proves and checks:
 
 - `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
 - `./negative/check.sh` compiles four intentional cheats (`SorryTheorem`, `SorryDef`, `ExtraAxiom`, `ImplementedBy`) and confirms the axiom gate rejects every one of them.
 - `./scripts/check-core` verifies that `VouchCore` has zero UI, socket, or `IO` imports (ready for `silo-os` in Part III) and that `VouchOracle` has no import or name in common with `VouchCore`.
 - `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies.
-- `vouch-journeys --spec` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` through its walking-skeleton and fault journeys by its visible English UI labels, shuts `vouch-cosigner` down cleanly, records message/command/capability coverage in `coverage.json`, and writes `code/vouch/SPEC.md` straight from the passing run.
+- `scripts/journeys` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` on the Simulator through its journey by its visible English UI labels, kills `vouch-cosigner` for the last step, audits the run's screenshots with strict `journey-qa`, and checks that `code/vouch/SPEC.md` is the `SPEC.md` the passing run wrote. `scripts/journeys --coverage` also reports which branches of `VouchCore` and `VouchApp` the suites and the journey reached.
 
 Compare that day-one baseline to a conventional prototype full of mocked HTTP clients and unchecked glue. We didn't slow down by months of upfront "formal modeling" in a separate specification tool, and we didn't paint ourselves into an untestable corner. Starting outside-in from an English Journey gave us honest process boundaries; keeping `VouchCore` pure gave us fast proofs and an enclave-ready `ByteArray → ByteArray` core; and adding negative controls on day one ensured none of our gates can quietly go to sleep as Vouch grows across Chapters 5 through 9.
