@@ -8,28 +8,23 @@
 #                                never --allow-unjudged), then `diff -u SPEC.md` against the SPEC.md the passing
 #                                run wrote
 #   scripts/journeys --spec      the same run, then SPEC.md replaced by the run's
-#   scripts/journeys --coverage  the same, measured with LeanCov as in CI: code/vouch staged instrumented
-#                                (../../leancov.toml), vouch-test and vouch-fuzz run in the copy, the app built
-#                                from the copy, and every profile merged into one report (build/leancov)
+#
+# Coverage and CRAP analysis are local human/CLI tools in leanplusplus/lean-sourcecheck, not part of this script.
 #
 # There is no headless mode: the journey runs on the Simulator only. Every run is against one real
 # vouch-cosigner process (VouchJourneys/Harness.lean). Evidence goes to $UI_OUT (default build/journey, or
 # $CI_RESULTS/journey): the PNGs, journey.mp4, journeys.json, SPEC.md, journey-qa-report.json and the logs.
 # ui-tests' variables apply: UI_SIMULATOR names a simulator to use instead of a throwaway one, UI_RUNTIME an
 # iOS runtime (CI's: com.apple.CoreSimulator.SimRuntime.iOS-26-5), UI_DEVICE_TYPE a model (iPhone 17 Pro).
-# LEANCOV_ROOT names an installed LeanCov; without it --coverage installs v0.6.0, checked against its checksum.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CI="$ROOT/.lake/packages/leannative/framework/native/ci"
-CONFIG="$(cd "$ROOT/../.." && pwd)/leancov.toml"
 SPEC="$ROOT/SPEC.md"
 UPDATE_SPEC=0
-COVERAGE=0
 for arg in "$@"; do
   case "$arg" in
     --spec) UPDATE_SPEC=1 ;;
-    --coverage) COVERAGE=1 ;;
-    *) echo "usage: scripts/journeys [--spec] [--coverage]" >&2; exit 2 ;;
+    *) echo "usage: scripts/journeys [--spec]" >&2; exit 2 ;;
   esac
 done
 
@@ -38,24 +33,7 @@ export APP_DIR="$ROOT" APP_ROOT=VouchApp SCHEME=Vouch
 EVIDENCE="${UI_OUT:-${CI_RESULTS:-$ROOT/build}/journey}"
 export UI_OUT="$EVIDENCE" UI_NAME=journey UI_JOURNEY="$ROOT/.lake/build/bin/vouch-journeys"
 
-if [ "$COVERAGE" = 1 ]; then
-  LEANCOV_ROOT="${LEANCOV_ROOT:-$("$CI/install-leancov" v0.6.0)}"
-  export LEANCOV_ROOT
-  "$CI/leancov" stage "$CONFIG"
-  while IFS= read -r line; do export "${line?}"; done < <("$CI/leancov" env "$CONFIG" "$ROOT")
-  # the app, built from the instrumented copy with the app's own ios directory; its generated sources kept apart
-  export DERIVED_DATA="$ROOT/build/leancov-ios/DerivedData"
-  APP_DIR="$LEANCOV_APP" IOS_DIR="$ROOT/ios" OUT="$ROOT/build/leancov-ios" "$CI/build-ios" Debug iossim
-  "$CI/check-no-swift" "$ROOT/build/leancov-ios/xcodebuild-Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
-  while IFS= read -r line; do export "${line?}"; done < <("$CI/leancov" sim-env "$CONFIG" sim-journey)
-  export UI_PREPARED=1
-fi
-
 "$CI/ui-tests"
-if [ "$COVERAGE" = 1 ] && [ ! -s "$LEAN_COV_FILE" ]; then
-  echo "scripts/journeys: the instrumented app wrote no coverage to $LEAN_COV_FILE" >&2
-  exit 1
-fi
 "$CI/journey-qa" "$EVIDENCE" --backend heuristic --require-png --report "$EVIDENCE/journey-qa-report.json"
 
 [ -f "$EVIDENCE/SPEC.md" ] || { echo "scripts/journeys: the run wrote no $EVIDENCE/SPEC.md" >&2; exit 1; }
@@ -67,8 +45,4 @@ elif ! diff -u "$SPEC" "$EVIDENCE/SPEC.md"; then
   exit 1
 else
   echo "scripts/journeys: SPEC.md is up to date"
-fi
-
-if [ "$COVERAGE" = 1 ]; then
-  "$CI/leancov" report "$CONFIG"
 fi

@@ -52,7 +52,7 @@ To close those gaps, we keep GOOS's outside-in flow and expand its two loops int
 |---|---|---|---|
 | **Outer: English Journeys & Journey QA** | Every PR and release | Broken end-to-end flows, network/UI mismatches, rendered glitches on glass | Hybrid English UI journeys on the iOS Simulator, fault journeys, the `SPEC.md` a passing run writes, stitched video, `evidence.json`, `journey-qa` audit + negative control |
 | **Middle: Invariants & Gates** | Every `lake build` | Violated state or command-origin invariants, `sorry` or `implemented_by` escapes, leaked dependencies | Lean 4 `Spec`/`CmdSpec` proofs, `#assert_axioms`, `#assert_all_axioms` + `negative/check.sh`, `check-core`, `check-no-swift` |
-| **Inner: Oracles, Fuzzing & CRAP** | Every edit and PR | Disagreements between independent implementations, untested complex branches, timing leaks | `VouchOracle` + `vouch-fuzz`, and a [`leancov`](https://github.com/LeanNative/leancov) branch-coverage report over the suites and the Simulator journey; planned: coverage and Cognitive CRAP gates, AST mutation, `CtCheck leak` |
+| **Inner: Oracles, Fuzzing & CRAP** | Every edit and PR | Disagreements between independent implementations, untested complex branches, timing leaks | `VouchOracle` + `vouch-fuzz`, and a [`leancov`](https://github.com/leanplusplus/leancov) (now bundled locally in [`lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck)) branch-coverage report over the suites and the Simulator journey; planned: coverage and Cognitive CRAP gates, AST mutation, `CtCheck leak` |
 
 Notice what drops out of this picture: mocking your own core logic. When your state machine, wire parser, and UI model are pure functions in Lean 4, you run tests, invariants, and clean-room oracles straight against the real definitions. Only hardware, storage, and networks sit behind thin adapters, and we test those against real local processes, real simulators, and adversarial "lying device" harnesses.
 
@@ -344,7 +344,7 @@ Don't read this book passively. Open `code/vouch/`, run `lake build`, try puttin
 
 - [`LeanNative`](https://github.com/LeanNative/leannative) ([leannative.com](https://leannative.com)): Native iOS and macOS apps in Lean 4 compiled to C and rendered by a shared Objective-C UIKit shell.
 - [`silo-os`](https://github.com/posix4e/silo-os): A Lean 4 unikernel for AWS Nitro Enclaves with no Linux and no libc (see also Alex Newman, ["Why I Wrote silo-os"](https://apnewman.com/p/why-i-wrote-silo-os/)).
-- [`leancov`](https://github.com/LeanNative/leancov): Source-level branch coverage, McCabe CRAP, Cognitive CRAP, AST mutation testing, and coverage-guided fuzzing for Lean 4.
+- [`leancov`](https://github.com/leanplusplus/leancov) (archived; bundled locally in [`lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck)): Source-level branch coverage, McCabe CRAP, Cognitive CRAP, AST mutation testing, and coverage-guided fuzzing for Lean 4.
 - [`Winnow`](https://github.com/winnowwallet/winnow-lean) ([winnowwallet.com](https://winnowwallet.com)): A Bitcoin wallet written in Lean 4 on `LeanNative`, whose Journey QA media builds its product site.
 - [`Proof of Geography`](https://github.com/jperla/proof-of-geography) ([proofofgeography.com](https://proofofgeography.com)): Speed-of-light physical location proofs backed by hardware TEEs and multi-cloud anchor unikernels.
 
