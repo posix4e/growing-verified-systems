@@ -17,7 +17,7 @@ open LeanNative LeanNative.Journey LeanNative.Journey.English
 -- #region walking_skeleton_journey
 def aliceVault : Journey :=
   journey "Alice runs a co-signed vault from her first spend to a lost co-signer"
-    "Alice creates a 2-of-2 vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with a MAC-tagged co-signature from the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies."
+    "Alice creates a co-signed vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with an HMAC-SHA256-tagged receipt verified against the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies."
     (slug := "alice-vault")
   where
     step "Alice creates 'Alice Treasury' with caps '100', '250' per '10' blocks and '300'" do

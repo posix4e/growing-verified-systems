@@ -4,7 +4,7 @@ import VouchCore.Wire
 
 /-! # VouchCosigner: Thin localhost TCP server wrapping `VouchCore.handleBytes`
 
-This executable is intentionally boring: 50 lines of localhost TCP framing around the pure
+This executable is intentionally boring: ~90 lines of localhost TCP framing around the pure
 `VouchCore.handleBytes : CosignerState → ByteArray → CosignerState × ByteArray` state transition.
 In Part III, this entire file is deleted when `VouchCore` boots directly on `silo-os` over vsock. -/
 

@@ -41,7 +41,9 @@ jobs:
         code/vouch ./negative/check.sh
         code/vouch ./scripts/check-core
         code/vouch ./.lake/build/bin/vouch-test
+        code/vouch ./scripts/check-fuzz-seed
         code/vouch ./.lake/build/bin/vouch-fuzz
+        code/vouch ./.lake/build/bin/vouch-fuzz --seed "0x$(git rev-parse HEAD | cut -c1-16)"
         . node scripts/test-build.mjs && node scripts/build.mjs --check && node scripts/build.mjs
       ui-journey: vouch-journeys
       ui-name: journey

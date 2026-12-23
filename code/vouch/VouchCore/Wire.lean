@@ -1,11 +1,12 @@
 import VouchCore.Policy
+import VouchCore.Hmac
 
 /-! # VouchCore.Wire: Pure `ByteArray → ByteArray` co-signer wire protocol
 
 Both the Part II localhost TCP co-signer (`VouchCosigner`) and the Part III `silo-os` vsock enclave
 speak this exact pure byte protocol. No sockets, clocks, or `IO` appear here: decoding a request,
-advancing `CosignerState`, computing the keyed approval tag, and encoding the response are total
-pure functions. -/
+advancing `CosignerState`, computing the HMAC-SHA256 approval tag, and encoding the response are
+total pure functions. -/
 
 namespace VouchCore
 
@@ -16,7 +17,7 @@ structure CosignerState where
   vaultName : String := ""
   limits : Limits := { maxPerRequest := 0, maxPerWindow := 0, windowBlocks := 0, maxLifetime := 0 }
   ledger : Ledger := {}
-  keySeed : Nat := 0x564F5543485F4B31
+  macKey : List UInt8 := defaultMacKey
   deriving Repr, DecidableEq, Inhabited
 
 /-- Request message sent from the Vouch app to the co-signer. -/
@@ -35,6 +36,7 @@ inductive WireResp where
   | refused (reason : Refusal) (ledger : Ledger)
   | unconfigured
   | badRequest (detail : String)
+  | alreadyConfigured
   deriving Repr, DecidableEq
 -- #endregion wire_types
 
@@ -48,7 +50,7 @@ def encodeNat (n : Nat) : List UInt8 :=
     (128 + (n % 128)).toUInt8 :: encodeNat (n / 128)
 termination_by n
 
-/-- Bounded-fuel unsigned LEB128 decoder. -/
+/-- Bounded-fuel canonical unsigned LEB128 decoder (rejects overlong zero-padded encodings). -/
 def decodeNatAux : Nat → List UInt8 → Option (Nat × List UInt8)
   | 0, _ => none
   | _ + 1, [] => none
@@ -58,7 +60,9 @@ def decodeNatAux : Nat → List UInt8 → Option (Nat × List UInt8)
       some (v, rest)
     else
       match decodeNatAux fuel rest with
-      | some (hi, rest') => some ((v - 128) + 128 * hi, rest')
+      | some (hi, rest') =>
+        if hi == 0 then none
+        else some ((v - 128) + 128 * hi, rest')
       | none => none
 
 /-- Decode one LEB128 `Nat` from the front of `bs`. -/
@@ -238,6 +242,7 @@ def encodeRespList : WireResp → List UInt8
   | .unconfigured => [21]
   | .badRequest detail =>
     22 :: encodeString detail
+  | .alreadyConfigured => [23]
 
 def encodeResp (resp : WireResp) : ByteArray :=
   ByteArray.mk (encodeRespList resp).toArray
@@ -277,61 +282,59 @@ def decodeRespList : List UInt8 → Option WireResp
     match decodeString rest with
     | some (detail, []) => some (.badRequest detail)
     | _ => none
+  | [23] => some .alreadyConfigured
   | _ => none
 
 def decodeResp (raw : ByteArray) : Option WireResp :=
   decodeRespList raw.data.toList
 -- #endregion wire_codec
 
-/-! ## Approval MAC stub (Part II; replaced by constant-time Ed25519 in Part IV) -/
+/-! ## Approval HMAC-SHA256 (Stage 1; replaced by constant-time Ed25519 in Part IV) -/
 
-def mix64 (h x : UInt64) : UInt64 :=
-  let z := (h ^^^ (x + 0x9e3779b97f4a7c15)) * 0xbf58476d1ce4e5b9
-  let z := (z ^^^ (z >>> 27)) * 0x94d049bb133111eb
-  z ^^^ (z >>> 31)
+/-- Canonical, non-truncated payload authenticated by `signApproval`. Every field is
+length-delimited or self-delimiting LEB128, so arbitrary-precision `Nat` values (including values
+above `2^64`) and arbitrary strings are authenticated without truncation or boundary ambiguity. -/
+def approvalMessage (vaultName : String) (lim : Limits) (req : Request) (next : Ledger) : ByteArray :=
+  let domainPrefix := "VOUCH-APPROVAL-V1".toUTF8.data.toList
+  let body :=
+    domainPrefix ++
+    encodeString vaultName ++
+    encodeLimits lim ++
+    encodeRequest req ++
+    encodeLedger next
+  ByteArray.mk body.toArray
 
-/-- Deterministic keyed tag binding the vault, limits, request, and post-approval ledger totals. -/
-def signApproval (keySeed : Nat) (vaultName : String) (lim : Limits) (req : Request)
+/-- RFC 2104 HMAC-SHA256 approval tag (full 256-bit digest as a big-endian `Nat`) binding the
+vault name, limits, full spend request, and post-approval ledger. -/
+def signApproval (macKey : List UInt8) (vaultName : String) (lim : Limits) (req : Request)
     (next : Ledger) : Nat :=
-  let h0 : UInt64 := UInt64.ofNat keySeed
-  let h1 := vaultName.toList.foldl (fun acc c => mix64 acc (UInt64.ofNat c.toNat)) h0
-  let h2 := mix64 (mix64 (mix64 (mix64 h1
-    (UInt64.ofNat lim.maxPerRequest))
-    (UInt64.ofNat lim.maxPerWindow))
-    (UInt64.ofNat lim.windowBlocks))
-    (UInt64.ofNat lim.maxLifetime)
-  let h3 := req.recipient.toList.foldl (fun acc c => mix64 acc (UInt64.ofNat c.toNat))
-    (mix64 (mix64 h2 (UInt64.ofNat req.amount)) (UInt64.ofNat req.block))
-  let h4 := mix64 (mix64 h3 (UInt64.ofNat next.lastBlock)) (UInt64.ofNat next.lifetimeSpent)
-  h4.toNat
+  bytesToNatBE (hmacSha256 (ByteArray.mk macKey.toArray) (approvalMessage vaultName lim req next))
 
-/-- Human-readable short hex representation of an approval tag for the UI audit trail. -/
+/-- Human-readable 64-hex-digit (256-bit) representation of an HMAC-SHA256 approval tag. -/
 def formatAuthTag (tag : Nat) : String :=
-  let digits : Array Char :=
-    #['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
-  let w := UInt64.ofNat tag
-  let chars := (List.range 16).map fun i =>
-    let shift := UInt64.ofNat ((15 - i) * 4)
-    let nib := ((w >>> shift) &&& 15).toNat
-    digits[nib]?.getD '0'
-  "mac-" ++ String.ofList chars
+  "mac-" ++ natToHex64 tag
 
 -- #region handle_bytes
-/-- Pure message handler on `CosignerState`. Unconfigured vaults and refused spends never alter the ledger. -/
+/-- Pure message handler on `CosignerState`. The first `configure` fixes the vault's limits for
+the life of the co-signer; every later one is refused. Unconfigured vaults, refused spends, and
+`configure` itself never alter the ledger. -/
 def handleReq (st : CosignerState) : WireReq → CosignerState × WireResp
   | .ping => (st, .pong)
   | .status => (st, .state st.configured st.vaultName st.limits st.ledger)
   | .configure vaultName lim =>
-    let next : CosignerState :=
-      { st with configured := true, vaultName := vaultName, limits := lim, ledger := {} }
-    (next, .state true vaultName lim {})
+    if st.configured then
+      (st, .alreadyConfigured)
+    else
+      let next : CosignerState :=
+        { st with configured := true, vaultName := vaultName, limits := lim }
+      (next, .state true vaultName lim st.ledger)
   | .approve req =>
     if !st.configured then
       (st, .unconfigured)
     else
       match step st.limits st.ledger req with
       | .approved nextLedger =>
-        let tag := signApproval st.keySeed st.vaultName st.limits req nextLedger
+        let tag := signApproval st.macKey st.vaultName st.limits req nextLedger
         ({ st with ledger := nextLedger }, .approved nextLedger tag)
       | .refused why =>
         (st, .refused why st.ledger)
@@ -344,6 +347,35 @@ def handleBytes (st : CosignerState) (raw : ByteArray) : CosignerState × ByteAr
     let (st', resp) := handleReq st req
     (st', encodeResp resp)
 -- #endregion handle_bytes
+
+-- #region wire_approvals
+/-- The spends the co-signer answers with `approved` while handling `cmds` from `st`, oldest
+first. This is what leaves the co-signer, whatever mix of commands a client sends. -/
+def wireApprovals (st : CosignerState) : List WireReq → List Spend
+  | [] => []
+  | cmd :: rest =>
+    match cmd, handleReq st cmd with
+    | .approve req, (st', .approved _ _) => ⟨req.block, req.amount⟩ :: wireApprovals st' rest
+    | _, (st', _) => wireApprovals st' rest
+
+/-- The same, one layer further out: the spends whose reply bytes say `approved` while the
+co-signer handles the raw frames `raws` from `st`. -/
+def bytesApprovals (st : CosignerState) : List ByteArray → List Spend
+  | [] => []
+  | raw :: rest =>
+    match decodeReq raw, handleBytes st raw with
+    | some (.approve req), (st', out) =>
+      match decodeResp out with
+      | some (.approved _ _) => ⟨req.block, req.amount⟩ :: bytesApprovals st' rest
+      | _ => bytesApprovals st' rest
+    | _, (st', _) => bytesApprovals st' rest
+
+/-- The limits carried by the first `configure` in `cmds`, if there is one. -/
+def firstConfigured : List WireReq → Option Limits
+  | [] => none
+  | .configure _ lim :: _ => some lim
+  | _ :: rest => firstConfigured rest
+-- #endregion wire_approvals
 
 /-! ## 4-byte big-endian stream framing for TCP / vsock transports -/
 
