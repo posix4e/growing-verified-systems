@@ -9,7 +9,7 @@ In *Growing Object-Oriented Software, Guided by Tests*, Freeman and Pryce borrow
 When writing code is cheap and verification is scarce, a walking skeleton carries even more weight. On day one, we don't just prove that an app and a server can compile and exchange "hello world." We wire **all three verification loops** onto that thin vertical slice before the codebase has a chance to accumulate shortcuts:
 
 1. **Outer loop:** A failing hybrid English `LeanNative` Journey that launches `VouchApp`, configures a real external `vouch-cosigner` OS process over TCP, authenticates a spend behind Face ID, checks the rendered rolling-window and lifetime budgets by their visible English labels, and emits `SPEC.md` when it turns green.
-2. **Middle loop:** Strict TCB seam scripts (`scripts/check-core`, `check-no-swift`), machine-checked wire round-trip proofs (`VouchCore/WireProofs.lean`), and `LeanNative.Spec` / `CmdSpec` UI invariants (`VouchApp/Spec.lean`) proving no spend command is emitted unless the app received the `biometricSucceeded` host message for that exact pending request—all guarded by `#assert_all_axioms` and `negative/check.sh`.
+2. **Middle loop:** Strict TCB seam scripts (`scripts/check-core`, `check-no-swift`), machine-checked canonical LEB128 wire round-trip and one-shot `configure` safety proofs (`VouchCore/WireProofs.lean`), and `LeanNative.Spec` / `CmdSpec` UI and coupled `(UI, co-signer)` invariants (`VouchApp/Spec.lean`) proving no spend command leaves the pure UI model unless `Host.biometricSucceeded` arrives for that exact pending request (with the impure host `perform` boundary named explicitly as trusted)—all guarded by `#assert_all_axioms`, `#assert_exe_axioms`, and `negative/check.sh`.
 3. **Inner loop:** A second reference implementation (`VouchOracle`) hammered against `VouchCore`'s policy engine and wire parser across thousands of fuzzed multi-window bursts and malformed byte slices (`vouch-fuzz`).
 
 Once those bones stand up and talk to each other on day one, every later chapter in Parts II through IV becomes an incremental tightening of an already-working, already-verified system rather than a "big bang" integration rewrite.
@@ -24,7 +24,7 @@ Before writing feature code, we carve `code/vouch/` into five explicit seams ins
 code/vouch/
 ├── VouchCore/        Pure policy + ByteArray → ByteArray wire codec & proofs
 │                     (Zero IO, zero sockets, zero LeanNative imports)
-├── VouchCosigner/    50-line localhost TCP wrapper around VouchCore.handleBytes
+├── VouchCosigner/    ~90-line localhost TCP wrapper around VouchCore.handleBytes
 │                     (Deleted in Part III when VouchCore boots on silo-os vsock)
 ├── VouchApp/         Pure-Lean LeanNative iOS/Mac app + Spec/CmdSpec UI proofs
 │                     (Visible-English VoiceOver labels; auth + keychain manifest; 0 Swift)
@@ -38,13 +38,13 @@ Each seam has an architectural promise enforced mechanically rather than by code
 
 | Seam | What It Owns | What It Must Never Touch | How the Build Enforces It |
 |---|---|---|---|
-| **`VouchCore`** | `Limits`, `Ledger`, `step`, `approvals`, `Safe`, `WireReq`/`WireResp`, `handleBytes`, round-trip proofs | `IO`, `System`, `Std.Async`, `LeanNative`, `VouchOracle`, `unsafe`, `extern`, `implemented_by` | `scripts/check-core` + `#assert_all_axioms` |
-| **`VouchCosigner`** | Ephemeral/localhost TCP socket framing (`vouch-cosigner`) | Policy branches of its own; any state transition outside `handleBytes` | 50-line wrapper exercised end-to-end by `vouch-journeys` |
+| **`VouchCore`** | `Limits`, `Ledger`, `step`, `approvals`, `Safe`, `WireReq`/`WireResp`, `handleBytes`, round-trip proofs | Any import outside `Init` and the core itself, `IO` in any form, `unsafe`, `extern`, `implemented_by`, `partial` | `scripts/check-core` + `#assert_all_axioms` |
+| **`VouchCosigner`** | Ephemeral/localhost TCP socket framing (`vouch-cosigner`) | Policy branches of its own; any state transition outside `handleBytes` | ~90-line wrapper exercised end-to-end by `vouch-journeys`; `VouchCosigner/Gate.lean` runs the axiom gate over everything `main` leads to |
 | **`VouchApp`** | Elm `Model`/`Msg`/`Cmd`/`Host`, visible-English `view`, `Project.lean` manifest, `Spec.lean` proofs | Per-app Swift, undeclared Apple frameworks, unauthenticated co-sign commands | `check-no-swift`, `check-frameworks`, `VouchApp/Spec.lean` + `#assert_all_axioms` |
-| **`VouchOracle`** | Unpruned history replay (`evalFromHistory`) and independent cursor-based wire codec (`oracleHandleBytes`) | Any import or helper from `Vouch`, `VouchCore`, or `LeanNative` | `scripts/check-core` + `vouch-fuzz` |
+| **`VouchOracle`** | Unpruned history replay (`evalFromHistory`) and independent cursor-based wire codec (`oracleHandleBytes`) | Any import outside `Init` and the oracle itself | `scripts/check-core` + `vouch-fuzz` |
 | **`VouchJourneys`** | Hybrid English + Visible-English DSL stories, fault injection, `SPEC.md` living documentation | In-memory policy mocks or synthetic `Ids.lean` hooks where visible labels belong | Real spawned `vouch-cosigner` process + `SPEC.md` CI diff + `journey-qa` |
 
-Look closely at `scripts/check-core`. Humans and coding agents alike love convenience imports: when an oracle needs LEB128 varints or a window-expiry predicate, the path of least resistance is `import VouchCore.Policy` and reusing `live` or `encodeNat`. The instant an oracle shares a helper with the engine under test, differential fuzzing goes blind to any bug inside that shared helper. So `scripts/check-core` strips comments from every `.lean` file in `VouchCore/` and `VouchOracle/` and fails the build if `VouchCore` mentions `IO`, `Std.Async`, `System`, `LeanNative`, `sorry`, `unsafe`, `@[extern]`, or `@[implemented_by]`, or if `VouchOracle` imports anything outside `VouchOracle` itself.
+Look closely at `scripts/check-core`. Humans and coding agents alike love convenience imports: when an oracle needs LEB128 varints or a window-expiry predicate, the path of least resistance is `import VouchCore.Policy` and reusing `live` or `encodeNat`. The instant an oracle shares a helper with the engine under test, differential fuzzing goes blind to any bug inside that shared helper. So `scripts/check-core` asks Lean rather than reading source text: it loads the compiled modules and walks the import graph Lean actually built. It fails if the transitive imports of `VouchCore` leave `Init` and the core itself, if any core declaration mentions `IO`, `BaseIO`, `EIO`, or anything else under `Init.System`, if anything the core declares or leads to carries a `sorry`, an extra axiom, `@[extern]`, `@[implemented_by]`, `unsafe`, or `partial`, or if the transitive imports of `VouchOracle` leave `Init` and `VouchOracle` itself. An earlier version of this script matched regular expressions against the source, and it passed a core file containing `public import Std.Internal.UV`, a second import on the same line, a `BaseIO` value, and an `@[implemented_by]` placed after a string literal that the script took for the start of a comment. Each of those is now a negative control under `negative/seam/`. Be exact about what the oracle half establishes: the oracle cannot refer to any declaration of the core. It does not establish that the oracle's logic was written independently, and no import check can.
 
 ---
 
@@ -63,7 +63,7 @@ When we first write our walking-skeleton journey in `VouchJourneys/Main.lean`, A
 ```lean
 def aliceVault : Journey :=
   journey "Alice runs a co-signed vault from her first spend to a lost co-signer"
-    "Alice creates a 2-of-2 vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with a MAC-tagged co-signature from the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies."
+    "Alice creates a co-signed vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with an HMAC-SHA256-tagged receipt verified against the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies."
     (slug := "alice-vault")
   where
     step "Alice creates 'Alice Treasury' with caps '100', '250' per '10' blocks and '300'" do
@@ -99,9 +99,9 @@ def aliceVault : Journey :=
 
 Before our seams exist, that journey fails on line one. Look at how cleanly it dictates the exact list of components we need to grow—and nothing extra:
 
-- A pure wire protocol carrying `configure` and `approve` requests to the co-signer and returning `state`, `approved` (with a `mac-...` authentication tag), or `refused` responses;
+- A pure wire protocol carrying a one-time `configure` and any number of `approve` requests to the co-signer and returning `state`, `approved` (with a `mac-...` authentication tag), or `refused` responses;
 - A thin `vouch-cosigner` server process holding `CosignerState` and answering framed TCP packets;
-- A pure-Lean `VouchApp` whose setup screen configures the vault and saves the owner handle in Keychain, whose spend screen gates network requests behind Face ID (`"auth"`), and whose budget readouts reflect the co-signer's authoritative ledger.
+- A pure-Lean `VouchApp` whose setup screen configures the vault and saves the owner handle in Keychain, whose spend screen gates network requests behind Face ID (`"auth"`), and whose budget readouts show the app's locally verified ledger (cross-checked against every co-signer approval reply and its HMAC-SHA256 tag, while the co-signer's own caps are proved independently over all wire frames).
 
 Let's grow each seam inward from that outer specification.
 
@@ -123,7 +123,7 @@ structure CosignerState where
   vaultName : String := ""
   limits : Limits := { maxPerRequest := 0, maxPerWindow := 0, windowBlocks := 0, maxLifetime := 0 }
   ledger : Ledger := {}
-  keySeed : Nat := 0x564F5543485F4B31
+  macKey : List UInt8 := defaultMacKey
   deriving Repr, DecidableEq, Inhabited
 
 /-- Request message sent from the Vouch app to the co-signer. -/
@@ -142,12 +142,13 @@ inductive WireResp where
   | refused (reason : Refusal) (ledger : Ledger)
   | unconfigured
   | badRequest (detail : String)
+  | alreadyConfigured
   deriving Repr, DecidableEq
 ```
 
-Notice `CosignerState.configured : Bool := false`. Before a vault is configured with explicit `Limits`, the co-signer refuses to sign anything (`.unconfigured`). Notice also `authTag : Nat` on `WireResp.approved`: in our Part II walking skeleton, `signApproval` computes a deterministic keyed 64-bit MAC tag binding `vaultName`, `limits`, `req`, and the post-approval ledger totals so the app displays a real server-issued approval receipt (`mac-...`). In Chapter 14, that stub upgrades cleanly to constant-time Ed25519 proved equal to its mathematical specification.
+Notice `CosignerState.configured : Bool := false`. Before a vault is configured with explicit `Limits`, the co-signer refuses to sign anything (`.unconfigured`). And it can be configured exactly once: the first `configure` fixes the vault's name and `Limits` for the life of the co-signer process, and every later one is answered `.alreadyConfigured` and changes nothing. Notice also `macKey : List UInt8` and `authTag : Nat` on `WireResp.approved`: `signApproval` computes a full 256-bit RFC 2104 **HMAC-SHA256** (`VouchCore/Hmac.lean`, tested against RFC 4231 test vectors) over the complete, non-truncated, length-delimited canonical serialization of `"VOUCH-APPROVAL-V1"`, `vaultName`, `limits`, `req`, and `nextLedger` (so arbitrary-precision amounts like `5` and `5 + 2^64` never collide), and `VouchApp.update` verifies that HMAC before recording any spend. Be explicit about the Stage 1 key model: both sides share a pre-configured development symmetric key (`defaultMacKey`) rather than asymmetric 2-of-2 keys; in Chapter 14, this upgrades cleanly to constant-time Ed25519 proved equal to its mathematical specification.
 
-Next, `encodeReq`, `decodeReq`, `encodeResp`, and `decodeResp` serialize messages using single-byte tags (`1..4` for requests, `17..22` for responses) and unsigned LEB128 varints for arbitrary-precision `Nat` fields and UTF-8 scalar lengths:
+Next, `encodeReq`, `decodeReq`, `encodeResp`, and `decodeResp` serialize messages using single-byte tags (`1..4` for requests, `17..23` for responses) and canonical unsigned LEB128 varints (rejecting overlong zero-padded encodings such as `0x80 0x00`) for arbitrary-precision `Nat` fields and UTF-8 scalar lengths:
 
 <!-- snippet: code/vouch/VouchCore/Wire.lean#wire_codec -->
 ```lean
@@ -193,6 +194,7 @@ def encodeRespList : WireResp → List UInt8
   | .unconfigured => [21]
   | .badRequest detail =>
     22 :: encodeString detail
+  | .alreadyConfigured => [23]
 
 def encodeResp (resp : WireResp) : ByteArray :=
   ByteArray.mk (encodeRespList resp).toArray
@@ -232,33 +234,39 @@ def decodeRespList : List UInt8 → Option WireResp
     match decodeString rest with
     | some (detail, []) => some (.badRequest detail)
     | _ => none
+  | [23] => some .alreadyConfigured
   | _ => none
 
 def decodeResp (raw : ByteArray) : Option WireResp :=
   decodeRespList raw.data.toList
 ```
 
-Look at the trailing `[]` pattern match inside every branch of `decodeReqList` and `decodeRespList`. Trailing garbage bytes are never silently ignored; if a frame holds even one extra byte past the end of a valid message, decoding returns `none`. And because our LEB128 decoder bounds its recursion fuel by `bs.length`, `decodeReq` is guaranteed by Lean's termination checker to finish on *every* `ByteArray` without hanging or panicking.
+Look at the trailing `[]` pattern match inside every branch of `decodeReqList` and `decodeRespList`. Trailing garbage bytes are never silently ignored; if a frame holds even one extra byte past the end of a valid message, decoding returns `none`. `decodeNatAux` also rejects non-canonical overlong LEB128 varints (such as `0x80 0x00` for `0`), and because it bounds its recursion fuel by `bs.length`, `decodeReq` is guaranteed by Lean's termination checker to finish on *every* `ByteArray` without hanging or panicking.
 
 Sitting directly on top of the codec is `handleBytes`, the entire functional surface of the co-signer:
 
 <!-- snippet: code/vouch/VouchCore/Wire.lean#handle_bytes -->
 ```lean
-/-- Pure message handler on `CosignerState`. Unconfigured vaults and refused spends never alter the ledger. -/
+/-- Pure message handler on `CosignerState`. The first `configure` fixes the vault's limits for
+the life of the co-signer; every later one is refused. Unconfigured vaults, refused spends, and
+`configure` itself never alter the ledger. -/
 def handleReq (st : CosignerState) : WireReq → CosignerState × WireResp
   | .ping => (st, .pong)
   | .status => (st, .state st.configured st.vaultName st.limits st.ledger)
   | .configure vaultName lim =>
-    let next : CosignerState :=
-      { st with configured := true, vaultName := vaultName, limits := lim, ledger := {} }
-    (next, .state true vaultName lim {})
+    if st.configured then
+      (st, .alreadyConfigured)
+    else
+      let next : CosignerState :=
+        { st with configured := true, vaultName := vaultName, limits := lim }
+      (next, .state true vaultName lim st.ledger)
   | .approve req =>
     if !st.configured then
       (st, .unconfigured)
     else
       match step st.limits st.ledger req with
       | .approved nextLedger =>
-        let tag := signApproval st.keySeed st.vaultName st.limits req nextLedger
+        let tag := signApproval st.macKey st.vaultName st.limits req nextLedger
         ({ st with ledger := nextLedger }, .approved nextLedger tag)
       | .refused why =>
         (st, .refused why st.ledger)
@@ -270,6 +278,42 @@ def handleBytes (st : CosignerState) (raw : ByteArray) : CosignerState × ByteAr
   | some req =>
     let (st', resp) := handleReq st req
     (st', encodeResp resp)
+```
+
+Look closely at the `.configure` branch. An earlier version of this handler accepted `configure` at any time and answered it by installing the new limits over a fresh, empty ledger. Every theorem still compiled and every journey still passed—and any client that could reach the socket could spend up to the cap, send `configure`, and spend up to the cap again, forever. `approvals_safe` was true and beside the point: it quantifies over lists of spend `Request`s, while the socket accepts `WireReq`s, and one of those erased the ledger the theorem depended on. A theorem has to quantify over what a compromised client can actually send.
+
+So `configure` works once. The first one fixes the limits; after that the co-signer answers `.alreadyConfigured`, and no command on the wire touches the ledger except an approved spend. This does not authenticate whoever sends that first `configure`: the co-signer trusts its first caller, and the walking skeleton does nothing to bind that caller to the vault's owner. What it does guarantee is that once a vault has limits, nothing arriving over the wire can loosen them.
+
+To say that as a theorem, we first write down what leaves the co-signer over a whole conversation, at both layers of the seam—decoded commands and raw frames:
+
+<!-- snippet: code/vouch/VouchCore/Wire.lean#wire_approvals -->
+```lean
+/-- The spends the co-signer answers with `approved` while handling `cmds` from `st`, oldest
+first. This is what leaves the co-signer, whatever mix of commands a client sends. -/
+def wireApprovals (st : CosignerState) : List WireReq → List Spend
+  | [] => []
+  | cmd :: rest =>
+    match cmd, handleReq st cmd with
+    | .approve req, (st', .approved _ _) => ⟨req.block, req.amount⟩ :: wireApprovals st' rest
+    | _, (st', _) => wireApprovals st' rest
+
+/-- The same, one layer further out: the spends whose reply bytes say `approved` while the
+co-signer handles the raw frames `raws` from `st`. -/
+def bytesApprovals (st : CosignerState) : List ByteArray → List Spend
+  | [] => []
+  | raw :: rest =>
+    match decodeReq raw, handleBytes st raw with
+    | some (.approve req), (st', out) =>
+      match decodeResp out with
+      | some (.approved _ _) => ⟨req.block, req.amount⟩ :: bytesApprovals st' rest
+      | _ => bytesApprovals st' rest
+    | _, (st', _) => bytesApprovals st' rest
+
+/-- The limits carried by the first `configure` in `cmds`, if there is one. -/
+def firstConfigured : List WireReq → Option Limits
+  | [] => none
+  | .configure _ lim :: _ => some lim
+  | _ :: rest => firstConfigured rest
 ```
 
 Before we put a single byte onto a TCP socket, we prove in `VouchCore/WireProofs.lean` that our wire codec never loses or mangles data and that bad inputs never corrupt state. By strong induction on `Nat` for LEB128 varints (`decodeNatAux_encodeNat`) and structural induction on characters and `Spend` lists, we prove lossless round-trips for *every* `WireReq` and `WireResp` alongside state immutability on refusals, unconfigured vaults, and malformed packets:
@@ -305,13 +349,39 @@ theorem handleBytes_malformed_unchanged (st : CosignerState) (raw : ByteArray)
   simp [handleBytes, hbad]
 ```
 
+Then comes the theorem the co-signer exists for, stated over every sequence of commands a compromised phone could send and, one layer out, over every sequence of byte frames that could arrive on the socket:
+
+<!-- snippet: code/vouch/VouchCore/WireProofs.lean#wire_safety -->
+```lean
+/-- No sequence of wire commands, `configure` included, can make a freshly started co-signer
+approve spends that break `Safe` for the limits of the first `configure` it was sent: every
+window stays within that `maxPerWindow` and the lifetime total within that `maxLifetime`.
+Before any `configure`, it approves nothing at all. -/
+theorem wire_approvals_safe (cmds : List WireReq) :
+    match firstConfigured cmds with
+    | some lim => Safe lim (wireApprovals {} cmds)
+    | none => wireApprovals {} cmds = [] :=
+  wireApprovals_safe_fresh cmds rfl rfl
+
+/-- The same guarantee over raw bytes: whatever frames arrive on the socket, well-formed or
+not, the spends whose replies say `approved` stay `Safe` for the first configured limits. -/
+theorem bytes_approvals_safe (raws : List ByteArray) :
+    match firstConfigured (raws.filterMap decodeReq) with
+    | some lim => Safe lim (bytesApprovals {} raws)
+    | none => bytesApprovals {} raws = [] := by
+  rw [bytesApprovals_eq]
+  exact wire_approvals_safe _
+```
+
+`Safe` is Chapter 1's specification, unchanged: every approved spend within the per-request cap, block heights never moving backward, every window within `maxPerWindow`, and the lifetime total within `maxLifetime`. What changed is the quantifier. `wire_approvals_safe` ranges over `List WireReq`—pings, status probes, spends, and as many `configure`s as the client cares to send—and `bytes_approvals_safe` ranges over `List ByteArray`, malformed frames included. Its negative control lives in `negative/mutants/configure-resets-ledger.patch`: `negative/check.sh` applies that patch, which restores the earlier ledger-resetting `configure`, to a copy of `Wire.lean` and fails CI unless these proofs then stop compiling.
+
 Anyone who has debugged a hand-rolled binary protocol in C or Go knows how easy it is for an encoder and decoder to disagree on a multi-byte varint boundary (`127` vs `128`), an empty string, or field ordering inside a nested struct. Here, `decodeReq_encodeReq` and `decodeResp_encodeResp` erase that entire bug class across every value representable in Lean, before the server ever binds a port.
 
 ---
 
-## The 50-Line Co-Signer Process
+## The ~90-Line Co-Signer Process
 
-Because `VouchCore.Wire` owns framing (`framePacket` / `unframePacket`, a 4-byte big-endian length prefix capped at 1 MiB) and transition semantics (`handleBytes`), the standalone `vouch-cosigner` binary in `VouchCosigner/Main.lean` has almost nothing left to do. It binds `127.0.0.1` (writing its chosen port atomically to `--port-file` when `--port 0` is requested), holds a `Std.Mutex CosignerState`, and pumps framed byte slices straight through `handleBytes`:
+Because `VouchCore.Wire` owns framing (`framePacket` / `unframePacket`, a 4-byte big-endian length prefix capped at 1 MiB) and transition semantics (`handleBytes`), the standalone `vouch-cosigner` binary in `VouchCosigner/Main.lean` has almost nothing left to do. It binds `127.0.0.1` (writing its chosen port atomically to `--port-file` when `--port 0` is requested), holds an in-memory `Std.Mutex CosignerState`, and pumps framed byte slices straight through `handleBytes`:
 
 <!-- snippet: code/vouch/VouchCosigner/Main.lean#cosigner_main -->
 ```lean
@@ -330,7 +400,7 @@ partial def serveClient (state : Std.Mutex CosignerState) (client : TCP.Socket.C
     serveClient state client rest
 ```
 
-This is GOOS's "humble adapter" pattern carried all the way through. Look at `serveClient`: there isn't a single policy `if` statement, string parser, or magic constant anywhere in `VouchCosigner`. Every decision happens inside `handleBytes`, where theorems and differential fuzzing can reach it without spinning up a socket, while `vouch-journeys` still exercises the real `vouch-cosigner` executable over localhost TCP so framing, partial reads, and connection failures are tested against an honest OS boundary.
+This is GOOS's "humble adapter" pattern carried all the way through. Look at `serveClient`: there isn't a single policy `if` statement, string parser, or magic constant anywhere in `VouchCosigner`. Every decision happens inside `handleBytes`, where theorems and differential fuzzing can reach it without spinning up a socket, while `vouch-journeys` still exercises the real `vouch-cosigner` executable over localhost TCP so framing, partial reads, and connection failures are tested against an honest OS boundary. Be equally plain about the walking skeleton's Stage 1 limits: `CosignerState` lives in memory only, so restarting `vouch-cosigner` forgets the ledger and caps, and the localhost socket accepts `configure` and `approve` from any local process. Persistence, startup configuration, and enclave isolation arrive in Part III.
 
 ---
 
@@ -346,7 +416,7 @@ def manifest : Manifest where
   name := "Vouch"
   displayName := "Vouch"
   bundleId := "com.growingverified.vouch"
-  uses := ["auth", "keychain.*"]
+  uses := ["auth", "build", "keychain.*"]
   usage := [
     ("NSFaceIDUsageDescription", "Approve vault spend requests with Face ID before contacting the co-signer.")
   ]
@@ -355,7 +425,7 @@ def manifest : Manifest where
 def main (args : List String) : IO UInt32 := manifest.main args
 ```
 
-Because `uses` lists only `"auth"` (Face ID / `LocalAuthentication`) and `"keychain.*"`, `LeanNative`'s build checks (`check-no-swift` and `check-frameworks`) reject any stray Swift file or undeclared Apple framework automatically. `main` takes its argument explicitly, rather than being written `def main := manifest.main`, because LeanCov (Chapter 7) adds its coverage start-up to every `main` in the copy it instruments, and needs `main` written with its argument to do that ([leannative #125](https://github.com/LeanNative/leannative/pull/125)).
+Because `uses` lists only `"auth"` (Face ID / `LocalAuthentication`), `"build"` (`#if DEBUG` query so Release builds ignore `VOUCH_SIM_E2E_AUTH`), and `"keychain.*"`, `LeanNative`'s build checks (`check-no-swift`, `check-frameworks`, and `ios-project --lean-c`) reject any stray Swift file, undeclared capability call, or undeclared Apple framework automatically. `main` takes its argument explicitly, rather than being written `def main := manifest.main`, because LeanCov (Chapter 7) adds its coverage start-up to every `main` in the copy it instruments, and needs `main` written with its argument to do that ([leannative #125](https://github.com/LeanNative/leannative/pull/125)).
 
 Inside `VouchApp/Core.lean`, we keep the entire Elm loop—`Model`, `Msg`, `Cmd`, `Host`, `update`, `cmds`, and `view`—100% pure so our theorems can inspect every transition without mocking I/O. Notice `ApprovalPhase` inside `Model`:
 
@@ -384,6 +454,7 @@ structure Model where
   limits : Limits := { maxPerRequest := 100, maxPerWindow := 250, windowBlocks := 10, maxLifetime := 500 }
   localLedger : Ledger := {}
   approvedSpends : List Spend := []
+  macKey : List UInt8 := VouchCore.defaultMacKey
   vaultDraft : String := ""
   maxPerRequestDraft : String := ""
   maxPerWindowDraft : String := ""
@@ -441,9 +512,10 @@ inductive Cmd where
 
 Notice how `ApprovalPhase` and `Cmd` turn biometric gating into a strict two-step state machine inside `update` and `cmds`:
 
-- Tapping `"Approve with Face ID"` sends `Msg.requestBiometricApproval`. When `m.configured && m.phase == .idle`, `update` moves `phase` to `.awaitingBiometric req` with `biometricVerified := false`, and `cmds` emits `[Cmd.authenticate req]`—never `Cmd.cosignApprove`.
+- Blank numeric inputs fall back to defaults, but any non-blank unparseable input (such as `"1,000"` or `"abc"`) is rejected by `parseDraftNat` with an error status instead of silently substituting a default limit or zero amount.
+- Tapping `"Approve with Face ID"` sends `Msg.requestBiometricApproval`. When `m.configured && m.phase == .idle` and the spend draft parses, `update` moves `phase` to `.awaitingBiometric req` with `biometricVerified := false`, and `cmds` emits `[Cmd.authenticate req]`—never `Cmd.cosignApprove`.
 - Only when `Host.biometricSucceeded` arrives while `m.phase` is `.awaitingBiometric req` on a configured vault does `update` advance `phase` to `.awaitingCosigner req` with `biometricVerified := true`, and only on that exact transition does `cmds` emit `[Cmd.cosignApprove req]`.
-- Even after `vouch-cosigner` replies with `Host.cosignerApproved remoteLedger authTag`, `VouchApp.update` re-evaluates `VouchCore.step m.limits m.localLedger req` locally and checks `remoteLedger == expectedLedger` before appending to `approvedSpends`—refusing to display a compromised or desynchronized server response!
+- Even after `vouch-cosigner` replies with `Host.cosignerApproved remoteLedger authTag`, `VouchApp.update` re-evaluates `VouchCore.step m.limits m.localLedger req` locally, checks `remoteLedger == expectedLedger`, and verifies the full 256-bit HMAC-SHA256 `authTag == signApproval m.macKey m.vaultName m.limits req expectedLedger` before appending to `approvedSpends`—refusing a tampered MAC (`"MAC mismatch"`) or desynchronized ledger (`"Ledger mismatch"`)!
 
 <!-- snippet: code/vouch/VouchApp/Core.lean#app_update -->
 ```lean
@@ -455,23 +527,29 @@ def update : Msg → Model → Model
   | .setMaxLifetime s, m => { m with maxLifetimeDraft := s }
   | .createVault, m =>
     if m.phase == .idle then
-      let name := draftVaultName m
-      let lim := draftLimits m
-      { m with
-        phase := .configuring name lim
-        biometricVerified := false
-        status := "Connecting to co-signer…" }
+      match parseDraftLimits m with
+      | some lim =>
+        let name := draftVaultName m
+        { m with
+          phase := .configuring name lim
+          biometricVerified := false
+          status := "Connecting to co-signer…" }
+      | none =>
+        { m with status := "Invalid spending limit: enter whole numbers only" }
     else m
   | .setRecipient s, m => { m with recipientDraft := s }
   | .setAmount s, m => { m with amountDraft := s }
   | .setBlock s, m => { m with blockDraft := s }
   | .requestBiometricApproval, m =>
     if m.configured && m.phase == .idle then
-      let req := draftRequest m
-      { m with
-        phase := .awaitingBiometric req
-        biometricVerified := false
-        status := "Waiting for Face ID…" }
+      match parseDraftRequest m with
+      | some req =>
+        { m with
+          phase := .awaitingBiometric req
+          biometricVerified := false
+          status := "Waiting for Face ID…" }
+      | none =>
+        { m with status := "Invalid spend input: enter whole numbers only" }
     else m
   | .host .keychainStored, m =>
     { m with keychainSaved := true }
@@ -522,24 +600,32 @@ def update : Msg → Model → Model
         match VouchCore.step m.limits m.localLedger req with
         | .approved expectedLedger =>
           if remoteLedger == expectedLedger then
-            let fullTag := formatAuthTag authTag
-            let shortTag := String.ofList (fullTag.toList.take 12)
-            let entry : AuditEntry :=
-              { approved := true
-              , summary := s!"Approved {req.amount} sats to {req.recipient}"
-              , detail := s!"Block {req.block} · {shortTag}" }
-            { m with
-              localLedger := expectedLedger
-              approvedSpends := m.approvedSpends ++ [⟨req.block, req.amount⟩]
-              recipientDraft := ""
-              amountDraft := ""
-              blockDraft := ""
-              lastAuthTag := some fullTag
-              phase := .idle
-              biometricVerified := false
-              cosignerStatus := s!"Co-signed ({shortTag})"
-              status := s!"Approved {req.amount} sats to {req.recipient}"
-              history := entry :: m.history }
+            let expectedTag := signApproval m.macKey m.vaultName m.limits req expectedLedger
+            if authTag == expectedTag then
+              let fullTag := formatAuthTag authTag
+              let shortTag := String.ofList (fullTag.toList.take 12)
+              let entry : AuditEntry :=
+                { approved := true
+                , summary := s!"Approved {req.amount} sats to {req.recipient}"
+                , detail := s!"Block {req.block} · {shortTag}" }
+              { m with
+                localLedger := expectedLedger
+                approvedSpends := m.approvedSpends ++ [⟨req.block, req.amount⟩]
+                recipientDraft := ""
+                amountDraft := ""
+                blockDraft := ""
+                lastAuthTag := some fullTag
+                phase := .idle
+                biometricVerified := false
+                cosignerStatus := s!"Co-signed ({shortTag})"
+                status := s!"Approved {req.amount} sats to {req.recipient}"
+                history := entry :: m.history }
+            else
+              { m with
+                phase := .idle
+                biometricVerified := false
+                cosignerStatus := "MAC mismatch"
+                status := "Security alert: co-signer MAC verification failed" }
           else
             { m with
               phase := .idle
@@ -591,11 +677,15 @@ def update : Msg → Model → Model
 def cmds : Msg → Model → List Cmd
   | .createVault, m =>
     if m.phase == .idle then
-      [.configureVault (draftVaultName m) (draftLimits m)]
+      match parseDraftLimits m with
+      | some lim => [.configureVault (draftVaultName m) lim]
+      | none => []
     else []
   | .requestBiometricApproval, m =>
     if m.configured && m.phase == .idle then
-      [.authenticate (draftRequest m)]
+      match parseDraftRequest m with
+      | some req => [.authenticate req]
+      | none => []
     else []
   | .host .biometricSucceeded, m =>
     match m.phase with
@@ -735,21 +825,24 @@ theorem reachable_inv (inputs : List (Input Host)) :
     Inv (cmdApp.reach inputs).model :=
   cmdSpec.reachable_inv inputs
 
-/-- Every spend recorded as approved in any reachable UI session obeys all four Vouch caps. -/
+/-- Every spend recorded as approved in any reachable UI session obeys all four Vouch caps.
+Note: this bounds the UI's own locally verified `approvedSpends` list; the co-signer's own
+approvals are bounded independently by `VouchCore.bytes_approvals_safe` and `coupled_spends_safe`. -/
 theorem reachable_spends_safe (inputs : List (Input Host)) :
     let m := (cmdApp.reach inputs).model
     Safe m.limits m.approvedSpends :=
   (reachable_inv inputs).safe
 
-/-- No user tap, typed input, or host failure can ever emit `Cmd.cosignApprove req`: a spend command
-leaves the app *only* upon `Input.host .biometricSucceeded` for that exact pending request. -/
+/-- No user tap, typed input, or host failure can ever emit `Cmd.cosignApprove req`: a spend
+command leaves the pure UI model *only* upon `Input.host .biometricSucceeded` while the vault is
+configured and waiting in `.awaitingBiometric req`. (Whether real Face ID produced that host
+message lives in the unproved `VouchApp.perform` host boundary.) -/
 theorem cosigner_cmd_requires_biometric (inputs : List (Input Host)) (k : Nat)
     (st : Step Model Msg Cmd Host) (hst : (cmdApp.traceFrom inputs)[k]? = some st)
     (req : VouchCore.Request) (hcmd : Cmd.cosignApprove req ∈ st.cmds) :
     st.input = .host .biometricSucceeded ∧
     st.before.model.configured = true ∧
-    st.before.model.phase = .awaitingBiometric req ∧
-    (st.before.step cmdApp st.input).1.model.biometricVerified = true := by
+    st.before.model.phase = .awaitingBiometric req := by
   obtain ⟨_, _, _, hcmds⟩ := cmdSpec.trace_origin inputs k st hst
   rcases hcmds with hempty | ⟨msg, hceq, horigin⟩
   · simp [hempty] at hcmd
@@ -758,14 +851,15 @@ theorem cosigner_cmd_requires_biometric (inputs : List (Input Host)) (k : Nat)
     rcases horigin with ⟨_, _, _, htarget⟩ | ⟨h, hinp, hmsgEq⟩
     · simp [cmdSpec, Target] at htarget
     · cases hmsgEq
-      refine ⟨hinp, hcfg, hphase, ?_⟩
-      rw [hinp]
-      simp [Session.step, Session.apply, cmdApp, update, hphase, hcfg]
+      exact ⟨hinp, hcfg, hphase⟩
 ```
 
-Read `cosigner_cmd_requires_biometric` carefully. Using `LeanNative`'s `cmdSpec.trace_origin`, it proves across every reachable execution trace `inputs` and every step index `k` that if `Cmd.cosignApprove req` appears in `st.cmds`, then the triggering input *was* `Input.host .biometricSucceeded` on a configured vault whose prior state was `.awaitingBiometric req`. No sequence of taps, text edits, or host errors can ever bypass that gate.
+Read `cosigner_cmd_requires_biometric` and `reachable_spends_safe` carefully—and read what they do *not* prove just as carefully as what they do:
 
-Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check across `Vouch`, `VouchCore`, and `VouchApp`—verifying all 1,214 constants in one pass:
+- **`cosigner_cmd_requires_biometric`** proves, using `LeanNative`'s `cmdSpec.trace_origin`, that across every reachable trace `inputs` and every step index `k`, if `Cmd.cosignApprove req` appears in `st.cmds`, then the triggering input *was* `Input.host .biometricSucceeded` on a configured vault whose prior state was `.awaitingBiometric req`. No sequence of taps, text edits, or host errors can bypass that pure UI gate. What it does **not** prove is that real Face ID ran on the phone: that lives in the unproved `VouchApp.perform` host boundary (`VouchApp/App.lean`) and the native UIKit shell. On the iOS Simulator, `VouchJourneys` also sets `VOUCH_SIM_E2E_AUTH=1` so `wrapEffectsForSim` answers `auth` without a passcode—gated in code behind the shell's `#if DEBUG` `"build"` capability so Release builds ignore the env override (tested in `vouch-test`; end-to-end Release `.app` `test-mode-check` comes in Chapter 16).
+- **`reachable_spends_safe`** proves `Safe m.limits m.approvedSpends` strictly for the UI's own locally verified `approvedSpends` / `localLedger`, which would still hold even if a reply were lost after `awaitPromise`'s 5 s timeout (leaving the co-signer ahead of the UI and causing subsequent approvals to display `"Ledger mismatch"`). The co-signer's own enforcement over arbitrary wire frames is proved independently by `VouchCore.bytes_approvals_safe`, and `VouchApp.coupled_spends_safe` combines both into a single theorem over any interleaving of UI inputs, dropped replies, external wire frames, and UI↔co-signer wire round-trips.
+
+Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check across `Vouch`, `VouchCore`, and `VouchApp`—verifying all 1,823 constants in those namespaces and reachable from them, `LeanNative`'s included, in one pass. The one `partial` definition it accepts, by name, is the app's socket read loop, which no theorem mentions:
 
 <!-- snippet: code/vouch/VouchApp/Gate.lean#app_gate -->
 ```lean
@@ -775,7 +869,8 @@ Finally, `VouchApp/Gate.lean` runs `Vouch.Gate`'s strict binary-integrity check 
 #assert_axioms VouchApp.reachable_inv
 #assert_axioms VouchApp.reachable_spends_safe
 #assert_axioms VouchApp.cosigner_cmd_requires_biometric
-#assert_all_axioms Vouch VouchCore VouchApp
+#assert_axioms VouchApp.coupled_spends_safe
+#assert_all_axioms Vouch VouchCore VouchApp allowing_partial VouchApp.recvReplyFrame
 ```
 
 ---
@@ -789,9 +884,14 @@ Because **a theorem only proves that your code matches your theorem statement**.
 1. **Shared-helper blindness.** Look back at Chapter 1: `Policy.lean` defined `live`, and `Proofs.lean` defined `covers` using `live`. Suppose `live` had an off-by-one comparison (`now ≤ s.block + lim.windowBlocks` instead of `now < s.block + lim.windowBlocks`), keeping spends alive one block longer than intended. Both `step` and `Safe` would agree on that off-by-one, and `approvals_safe` would compile without a complaint!
 2. **Encoding shape and parser rejections.** `decodeReq_encodeReq` proves that `VouchCore` can decode what `VouchCore` encoded. It does *not* check whether `VouchCore`'s wire bytes match an independent reading of the wire specification—for instance, whether `recent` spends on the wire are ordered newest-first or oldest-first, or whether both parsers reject the exact same truncated varints and invalid Unicode scalar values (`0xD800..0xDFFF` surrogates or `> 0x10FFFF`) on arbitrary mutated byte arrays.
 
-When code generation is cheap, writing a second, radically simpler implementation from scratch takes minutes instead of weeks—provided the two share no code. `scripts/check-core` enforces only that `VouchOracle` has no import or name in common with `VouchCore`; today's oracle still copies parts of the core's logic (its window test mirrors `live`), so it would repeat the off-by-one above.
+When code generation is cheap, writing a second, radically simpler implementation from scratch takes minutes instead of weeks—provided the two share no code and do not copy each other's shortcuts. `scripts/check-core` enforces via Lean's compiled import graph that `VouchOracle` imports nothing outside `Init` and itself. On top of that import boundary, `VouchOracle/Oracle.lean` is written independently from the prose rules:
 
-Look at `VouchOracle/Oracle.lean`. Instead of maintaining a pruned `recent` list or cached `lastBlock` and `lifetimeSpent` counters like `VouchCore.Ledger`, `VouchOracle` stores the complete unpruned chronological history of approved `(height, amount)` pairs and recomputes every cap from scratch on every request:
+- **No pruned cache or copied `wireRecent`:** `OracleHistory` stores only the append-only chronological log of approved `(height, amount)` pairs and derives every window sum and wire response snapshot from scratch on every request.
+- **Window-floor interval arithmetic:** Instead of repeating `now < s.block + lim.windowBlocks`, `VouchOracle` computes the inclusive window lower bound `windowFloor = (now + 1) - winLen` and filters entries with `lo ≤ entry.1`.
+- **Declarative violation table:** `collectViolations` evaluates all five constraints independently against the full proposed history rather than mirroring `Vouch.Policy.step`'s nested `if`-chain.
+- **Independent Unicode scalar check, canonical LEB128 cursor parser, and pure-functional HMAC-SHA256:** `VouchOracle` validates Unicode scalars (`≤ 0xD7FF` or `0xE000..0x10FFFF`) directly without `Nat.isValidChar`, parses canonical LEB128 with a cursor over `Array UInt8`, and implements FIPS 180-4 SHA-256 and RFC 2104 HMAC-SHA256 functionally via `ShaRegs` folds (independently cross-checked against RFC 4231 test vectors alongside `VouchCore`).
+
+Look at `VouchOracle/Oracle.lean`'s policy core:
 
 <!-- snippet: code/vouch/VouchOracle/Oracle.lean#oracle_eval -->
 ```lean
@@ -816,50 +916,60 @@ inductive OracleDeny where
   | overLifetime
   deriving Repr, DecidableEq
 
-/-- Unpruned chronological history of all approved `(height, amount)` pairs, oldest first. -/
+/-- Append-only log of all approved `(height, amount)` pairs, oldest first. No pruned cache. -/
 structure OracleHistory where
   configured : Bool := false
   vault : String := ""
   caps : OracleLimits := { perSpendCap := 0, windowCap := 0, windowLen := 0, lifetimeCap := 0 }
   approved : List (Nat × Nat) := []
-  keySeed : Nat := 0x564F5543485F4B31
-  deriving Repr, DecidableEq, Inhabited
+  macKey : ByteArray := oracleDefaultKey
+  deriving Inhabited
 
-def sumPairs : List (Nat × Nat) → Nat
-  | [] => 0
-  | (_, amt) :: rest => amt + sumPairs rest
+def sumAmounts (entries : List (Nat × Nat)) : Nat :=
+  entries.foldl (fun acc e => acc + e.2) 0
 
-def maxApprovedHeight : List (Nat × Nat) → Nat
-  | [] => 0
-  | (h, _) :: rest => Nat.max h (maxApprovedHeight rest)
+def highestBlock (entries : List (Nat × Nat)) : Nat :=
+  entries.foldl (fun acc e => if e.1 > acc then e.1 else acc) 0
 
-def countsAt (winLen now : Nat) (entry : Nat × Nat) : Bool :=
-  if winLen == 0 then true else decide (now < entry.1 + winLen)
+/-- Inclusive lower block-height bound of the `winLen`-block window ending at `now`.
+When `winLen = 0`, every historical spend counts (floor = `0`). -/
+def windowFloor (winLen now : Nat) : Nat :=
+  if winLen == 0 then 0 else (now + 1) - winLen
 
-/-- Clean-room policy evaluation from full unpruned history. -/
+/-- Spends from the full unpruned log whose block height falls inside the window ending at `now`. -/
+def activeEntries (winLen now : Nat) (entries : List (Nat × Nat)) : List (Nat × Nat) :=
+  if winLen == 0 then
+    entries
+  else
+    let lo := windowFloor winLen now
+    entries.filter fun e => lo ≤ e.1
+
+/-- Collect every policy violation independently from the full history and proposed spend. -/
+def collectViolations (caps : OracleLimits) (approved : List (Nat × Nat))
+    (req : OracleSpendReq) : List OracleDeny :=
+  let proposed := approved ++ [(req.height, req.amount)]
+  let priorMax := highestBlock approved
+  let proposedWindowSum := sumAmounts (activeEntries caps.windowLen req.height proposed)
+  let proposedLifetimeSum := sumAmounts proposed
+  let checks : List (Bool × OracleDeny) :=
+    [ (req.amount == 0, .zero)
+    , (req.height < priorMax, .nonMonotoneHeight)
+    , (req.amount > caps.perSpendCap, .overPerSpend)
+    , (proposedWindowSum > caps.windowCap, .overWindow)
+    , (proposedLifetimeSum > caps.lifetimeCap, .overLifetime) ]
+  checks.filterMap fun (failed, reason) => if failed then some reason else none
+
+/-- Clean-room policy evaluation directly from the unpruned history. -/
 def evalFromHistory (caps : OracleLimits) (approved : List (Nat × Nat))
     (req : OracleSpendReq) : Except OracleDeny (List (Nat × Nat)) :=
-  let lastH := maxApprovedHeight approved
-  let activeInWindow := approved.filter (countsAt caps.windowLen req.height)
-  let winSum := sumPairs activeInWindow
-  let lifeSum := sumPairs approved
-  if req.amount == 0 then
-    .error .zero
-  else if req.height < lastH then
-    .error .nonMonotoneHeight
-  else if req.amount > caps.perSpendCap then
-    .error .overPerSpend
-  else if winSum + req.amount > caps.windowCap then
-    .error .overWindow
-  else if lifeSum + req.amount > caps.lifetimeCap then
-    .error .overLifetime
-  else
-    .ok (approved ++ [(req.height, req.amount)])
+  match collectViolations caps approved req with
+  | firstViolation :: _ => .error firstViolation
+  | [] => .ok (approved ++ [(req.height, req.amount)])
 ```
 
-Below `evalFromHistory`, `VouchOracle` also implements its own cursor-based `Array UInt8` wire serializer and parser (`putVarNat`, `takeVarNat`, `oracleHandleBytes`), completely independent of `VouchCore/Wire.lean`'s recursive `List UInt8` parser.
+Below `evalFromHistory`, `VouchOracle` also implements its own cursor-based `Array UInt8` canonical LEB128 codec (`putVarNat`, `takeVarNat`, `oracleHandleBytes`) and pure-functional HMAC-SHA256 (`oracleHmacSha256`), completely independent of `VouchCore/Wire.lean`'s recursive `List UInt8` parser and `VouchCore/Hmac.lean`'s array loops.
 
-Then `Vouch/Fuzz.lean` (`vouch-fuzz`) locks the two worlds together using a deterministic SplitMix64 generator (`Rng`). On every run, it generates 1,000 random vault policies and multi-window request bursts—deliberately biasing toward zero amounts, exact `maxPerRequest` boundaries, backward block jumps, and `windowBlocks == 0`—followed by 4,000 random and bit-flipped malformed wire packets, checking both policy transitions and raw response bytes step by step:
+Then `Vouch/Fuzz.lean` (`vouch-fuzz`) locks the two worlds together using a deterministic SplitMix64 generator (`Rng`). On every run, it generates 1,000 random vault policies and multi-window request bursts—spanning ordered and unordered caps (`perReq > perWin`, `perWin > maxLife`, zero caps), boundary amounts, values near and above `2^64` (testing non-truncation), backward block jumps, `windowBlocks == 0`, and non-ASCII Unicode strings—followed by 4,000 random, bit-flipped, and targeted malformed wire packets (explicitly injecting UTF-16 surrogates `0xD800..0xDFFF`, code points above `0x10FFFF`, and non-canonical overlong LEB128 varints), checking both policy transitions and raw response bytes (including full 256-bit HMAC-SHA256 tags) step by step. About one step in six, the generated client also sends a fresh `configure` with different caps in the middle of the stream; both sides must refuse it with identical bytes, and the co-signer behind the wire must still hold the first limits and the ledger the policy-level run has reached:
 
 <!-- snippet: code/vouch/Vouch/Fuzz.lean#diff_fuzz -->
 ```lean
@@ -886,17 +996,17 @@ def mapRefusal : Refusal → OracleDeny
   | .exceedsWindow => .overWindow
   | .exceedsLifetime => .overLifetime
 
-/-- Compare one policy step against the unpruned clean-room history oracle. -/
+/-- Compare one policy step against the independent unpruned-history oracle. -/
 def checkPolicyStep (lim : Limits) (olim : OracleLimits) (l : Ledger)
     (hist : List (Nat × Nat)) (req : Request) :
     Except String (Ledger × List (Nat × Nat)) := do
   let oreq : OracleSpendReq := { amount := req.amount, height := req.block, payee := req.recipient }
   match step lim l req, evalFromHistory olim hist oreq with
   | .approved nextL, .ok nextHist =>
-    if nextL.lifetimeSpent != sumPairs nextHist then
-      throw s!"lifetime mismatch: core={nextL.lifetimeSpent}, oracle={sumPairs nextHist}"
+    if nextL.lifetimeSpent != sumAmounts nextHist then
+      throw s!"lifetime mismatch: core={nextL.lifetimeSpent}, oracle={sumAmounts nextHist}"
     let coreWin := windowSpent lim nextL req.block
-    let oracleWin := sumPairs (nextHist.filter (countsAt olim.windowLen req.block))
+    let oracleWin := sumAmounts (activeEntries olim.windowLen req.block nextHist)
     if coreWin != oracleWin then
       throw s!"window mismatch at block {req.block}: core={coreWin}, oracle={oracleWin}"
     pure (nextL, nextHist)
@@ -908,7 +1018,7 @@ def checkPolicyStep (lim : Limits) (olim : OracleLimits) (l : Ledger)
     throw s!"decision mismatch on {repr req}: core={repr coreDec}, oracle={repr oracleDec}"
 ```
 
-Because `Rng` is seeded deterministically (`--seed` accepts another seed; CI passes none, so every CI run replays the same 21,418 steps), any discrepancy between `VouchCore` and `VouchOracle` prints the exact seed, stream index, and step index so you can replay it in under a second. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
+`Rng` is seeded deterministically, and CI runs the fuzzer twice: once with the built-in seed, as a fixed regression run, and once with `--seed` set to the first 16 hex digits of the commit SHA, so each commit explores different streams. Every run prints its seed, and any discrepancy between `VouchCore` and `VouchOracle` prints the seed, the command that replays it, the stream index, and the step index, so you can reproduce it in under a second. A seed that cannot be parsed is an error rather than a silent fallback to the default, and `scripts/check-fuzz-seed` checks on the built binary that different seeds give different runs. In Chapter 9 we will push this pattern further with coverage-guided mutation and delta-debugging shrinkers; having `VouchOracle` and `vouch-fuzz` alive in the walking skeleton means every wire or policy edit between now and Chapter 9 is already cross-checked against an independent brain.
 
 ---
 
@@ -922,16 +1032,18 @@ lake build
 ./negative/check.sh
 ./scripts/check-core
 ./.lake/build/bin/vouch-test
+./scripts/check-fuzz-seed
 ./.lake/build/bin/vouch-fuzz
+git rev-parse HEAD | cut -c1-16 | xargs ./.lake/build/bin/vouch-fuzz --seed
 ./scripts/journeys
 ```
 
 Everything but the last line takes a handful of seconds on a laptop. The last builds the Debug app and runs the journey on an iPhone simulator, about two minutes here once the app has been built before; there is no headless mode to run it in instead (Chapter 7 says why). Before writing a single feature beyond our minimal co-signing slice, look at what that sequence proves and checks:
 
-- `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
-- `./negative/check.sh` compiles four intentional cheats (`SorryTheorem`, `SorryDef`, `ExtraAxiom`, `ImplementedBy`) and confirms the axiom gate rejects every one of them.
-- `./scripts/check-core` verifies that `VouchCore` has zero UI, socket, or `IO` imports (ready for `silo-os` in Part III) and that `VouchOracle` has no import or name in common with `VouchCore`.
-- `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies.
+- `lake build` compiles `VouchCore`, `VouchCosigner`, `VouchApp`, `VouchOracle`, and `VouchJourneys`, kernel-checking `approvals_safe`, `wire_approvals_safe`, `bytes_approvals_safe`, `decodeReq_encodeReq`, `decodeResp_encodeResp`, and `VouchApp/Spec.lean`'s UI session and Face ID command-origin theorems, then running `#assert_all_axioms` across the verified namespaces.
+- `./negative/check.sh` compiles nineteen intentional cheats (`sorry`, an extra axiom, and `implemented_by`, `extern`, `unsafe`, `partial`, `opaque`, `csimp`, `@[init]` and `_unsafe_rec` swaps, inside the gated namespace and one call away from it, including ones aimed at an executable's `main` and at the `allowing_partial` list) and confirms the axiom gate rejects every one of them for the planted reason; hands `check-core` fourteen modules it must refuse; then plants a ledger-resetting `configure` in a copy of the wire handler and confirms the wire safety proofs reject it.
+- `./scripts/check-core` verifies, from the import graph Lean built, that `VouchCore` imports nothing outside `Init` and itself and mentions no `IO` (ready for `silo-os` in Part III), and that `VouchOracle` imports nothing outside `Init` and itself.
+- `vouch-fuzz` fires tens of thousands of multi-window spend steps and mutated wire byte arrays against `VouchCore` and `VouchOracle` with zero discrepancies, once from the fixed seed and once from a seed taken from the commit.
 - `scripts/journeys` spawns the real `vouch-cosigner` TCP server, drives `VouchApp` on the Simulator through its journey by its visible English UI labels, kills `vouch-cosigner` for the last step, audits the run's screenshots with strict `journey-qa`, and checks that `code/vouch/SPEC.md` is the `SPEC.md` the passing run wrote.
 
 Compare that day-one baseline to a conventional prototype full of mocked HTTP clients and unchecked glue. We didn't slow down by months of upfront "formal modeling" in a separate specification tool, and we didn't paint ourselves into an untestable corner. Starting outside-in from an English Journey gave us honest process boundaries; keeping `VouchCore` pure gave us fast proofs and an enclave-ready `ByteArray → ByteArray` core; and adding negative controls on day one ensured none of our gates can quietly go to sleep as Vouch grows across Chapters 5 through 9.

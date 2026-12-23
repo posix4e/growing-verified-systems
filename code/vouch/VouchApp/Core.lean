@@ -34,6 +34,7 @@ structure Model where
   limits : Limits := { maxPerRequest := 100, maxPerWindow := 250, windowBlocks := 10, maxLifetime := 500 }
   localLedger : Ledger := {}
   approvedSpends : List Spend := []
+  macKey : List UInt8 := VouchCore.defaultMacKey
   vaultDraft : String := ""
   maxPerRequestDraft : String := ""
   maxPerWindowDraft : String := ""
@@ -86,24 +87,28 @@ inductive Cmd where
   deriving Repr, DecidableEq
 -- #endregion app_messages
 
-def parseNatOr (s : String) (fallback : Nat) : Nat :=
-  (s.trimAscii.toString.toNat?).getD fallback
+/-- Parse an optional natural-number draft field: blank uses `fallback`, while any non-blank
+unparseable text (such as `"1,000"` or `"abc"`) returns `none` instead of falling back silently. -/
+def parseDraftNat (s : String) (fallback : Nat) : Option Nat :=
+  let trimmed := s.trimAscii.toString
+  if trimmed.isEmpty then some fallback else trimmed.toNat?
 
 def draftVaultName (m : Model) : String :=
   let trimmed := m.vaultDraft.trimAscii.toString
   if trimmed.isEmpty then "Alice Vault" else trimmed
 
-def draftLimits (m : Model) : Limits :=
-  { maxPerRequest := parseNatOr m.maxPerRequestDraft 100
-  , maxPerWindow := parseNatOr m.maxPerWindowDraft 250
-  , windowBlocks := parseNatOr m.windowBlocksDraft 10
-  , maxLifetime := parseNatOr m.maxLifetimeDraft 500 }
+def parseDraftLimits (m : Model) : Option Limits := do
+  let maxPerRequest ← parseDraftNat m.maxPerRequestDraft 100
+  let maxPerWindow ← parseDraftNat m.maxPerWindowDraft 250
+  let windowBlocks ← parseDraftNat m.windowBlocksDraft 10
+  let maxLifetime ← parseDraftNat m.maxLifetimeDraft 500
+  pure { maxPerRequest, maxPerWindow, windowBlocks, maxLifetime }
 
-def draftRequest (m : Model) : VouchCore.Request :=
+def parseDraftRequest (m : Model) : Option VouchCore.Request := do
+  let amount ← parseDraftNat m.amountDraft 0
+  let block ← parseDraftNat m.blockDraft 0
   let recipient := m.recipientDraft.trimAscii.toString
-  { amount := parseNatOr m.amountDraft 0
-  , block := parseNatOr m.blockDraft 0
-  , recipient := if recipient.isEmpty then "unspecified" else recipient }
+  pure { amount, block, recipient := if recipient.isEmpty then "unspecified" else recipient }
 
 -- #region app_update
 def update : Msg → Model → Model
@@ -114,23 +119,29 @@ def update : Msg → Model → Model
   | .setMaxLifetime s, m => { m with maxLifetimeDraft := s }
   | .createVault, m =>
     if m.phase == .idle then
-      let name := draftVaultName m
-      let lim := draftLimits m
-      { m with
-        phase := .configuring name lim
-        biometricVerified := false
-        status := "Connecting to co-signer…" }
+      match parseDraftLimits m with
+      | some lim =>
+        let name := draftVaultName m
+        { m with
+          phase := .configuring name lim
+          biometricVerified := false
+          status := "Connecting to co-signer…" }
+      | none =>
+        { m with status := "Invalid spending limit: enter whole numbers only" }
     else m
   | .setRecipient s, m => { m with recipientDraft := s }
   | .setAmount s, m => { m with amountDraft := s }
   | .setBlock s, m => { m with blockDraft := s }
   | .requestBiometricApproval, m =>
     if m.configured && m.phase == .idle then
-      let req := draftRequest m
-      { m with
-        phase := .awaitingBiometric req
-        biometricVerified := false
-        status := "Waiting for Face ID…" }
+      match parseDraftRequest m with
+      | some req =>
+        { m with
+          phase := .awaitingBiometric req
+          biometricVerified := false
+          status := "Waiting for Face ID…" }
+      | none =>
+        { m with status := "Invalid spend input: enter whole numbers only" }
     else m
   | .host .keychainStored, m =>
     { m with keychainSaved := true }
@@ -181,24 +192,32 @@ def update : Msg → Model → Model
         match VouchCore.step m.limits m.localLedger req with
         | .approved expectedLedger =>
           if remoteLedger == expectedLedger then
-            let fullTag := formatAuthTag authTag
-            let shortTag := String.ofList (fullTag.toList.take 12)
-            let entry : AuditEntry :=
-              { approved := true
-              , summary := s!"Approved {req.amount} sats to {req.recipient}"
-              , detail := s!"Block {req.block} · {shortTag}" }
-            { m with
-              localLedger := expectedLedger
-              approvedSpends := m.approvedSpends ++ [⟨req.block, req.amount⟩]
-              recipientDraft := ""
-              amountDraft := ""
-              blockDraft := ""
-              lastAuthTag := some fullTag
-              phase := .idle
-              biometricVerified := false
-              cosignerStatus := s!"Co-signed ({shortTag})"
-              status := s!"Approved {req.amount} sats to {req.recipient}"
-              history := entry :: m.history }
+            let expectedTag := signApproval m.macKey m.vaultName m.limits req expectedLedger
+            if authTag == expectedTag then
+              let fullTag := formatAuthTag authTag
+              let shortTag := String.ofList (fullTag.toList.take 12)
+              let entry : AuditEntry :=
+                { approved := true
+                , summary := s!"Approved {req.amount} sats to {req.recipient}"
+                , detail := s!"Block {req.block} · {shortTag}" }
+              { m with
+                localLedger := expectedLedger
+                approvedSpends := m.approvedSpends ++ [⟨req.block, req.amount⟩]
+                recipientDraft := ""
+                amountDraft := ""
+                blockDraft := ""
+                lastAuthTag := some fullTag
+                phase := .idle
+                biometricVerified := false
+                cosignerStatus := s!"Co-signed ({shortTag})"
+                status := s!"Approved {req.amount} sats to {req.recipient}"
+                history := entry :: m.history }
+            else
+              { m with
+                phase := .idle
+                biometricVerified := false
+                cosignerStatus := "MAC mismatch"
+                status := "Security alert: co-signer MAC verification failed" }
           else
             { m with
               phase := .idle
@@ -250,11 +269,15 @@ def update : Msg → Model → Model
 def cmds : Msg → Model → List Cmd
   | .createVault, m =>
     if m.phase == .idle then
-      [.configureVault (draftVaultName m) (draftLimits m)]
+      match parseDraftLimits m with
+      | some lim => [.configureVault (draftVaultName m) lim]
+      | none => []
     else []
   | .requestBiometricApproval, m =>
     if m.configured && m.phase == .idle then
-      [.authenticate (draftRequest m)]
+      match parseDraftRequest m with
+      | some req => [.authenticate req]
+      | none => []
     else []
   | .host .biometricSucceeded, m =>
     match m.phase with

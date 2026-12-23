@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# The seed must matter. Run from code/vouch after `lake build`; an argument names another
+# vouch-fuzz binary to check instead of the built one.
+# `vouch-fuzz --seed` once fell back to the default seed for anything it could not read, so a
+# CI run "seeded from the commit" would have fuzzed the same steps every time. This checks the
+# built binary: different seeds give different runs, the same seed in any spelling gives the
+# same run, the seed in use is printed, and a seed that cannot be read is an error.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+fuzz="${1:-./.lake/build/bin/vouch-fuzz}"
+small=(--streams 40 --malformed 40)
+status=0
+fail() { echo "FAIL: $*"; status=1; }
+
+default="$("$fuzz" "${small[@]}")" || fail "default seed run failed: $default"
+dec="$("$fuzz" --seed 12345 "${small[@]}")" || fail "--seed 12345 failed: $dec"
+sha="$("$fuzz" --seed 0x9f2c4e1ab37d5560 "${small[@]}")" || fail "SHA-like seed failed: $sha"
+bare="$("$fuzz" --seed 9f2c4e1ab37d5560 "${small[@]}")" || fail "bare hexadecimal seed failed: $bare"
+same="$("$fuzz" --seed 0x3039 "${small[@]}")" || fail "--seed 0x3039 failed: $same"
+
+steps() { sed -n 's/.* \([0-9]*\) differential policy steps.*/\1/p' <<<"$1"; }
+[ -n "$(steps "$default")" ] || fail "no step count in: $default"
+[ "$(steps "$default")" != "$(steps "$dec")" ] || fail "default seed and --seed 12345 ran the same number of steps"
+[ "$(steps "$default")" != "$(steps "$sha")" ] || fail "default seed and a SHA-like seed ran the same number of steps"
+[ "$(steps "$dec")" != "$(steps "$sha")" ] || fail "--seed 12345 and a SHA-like seed ran the same number of steps"
+[ "$sha" = "$bare" ] || fail "a seed with and without 0x gave different runs"
+[ "$dec" = "$same" ] || fail "12345 and 0x3039 are the same seed but gave different runs"
+grep -qF "seed 0x564f5543485f3236," <<<"$default" || fail "default run does not print its seed: $default"
+grep -qF "seed 0x0000000000003039," <<<"$dec" || fail "--seed 12345 does not print its seed: $dec"
+grep -qF "seed 0x9f2c4e1ab37d5560," <<<"$sha" || fail "SHA-like run does not print its seed: $sha"
+
+for bad in "not-a-seed" "0x" "" "0x10000000000000000" "12 34"; do
+  if out="$("$fuzz" --seed "$bad" "${small[@]}" 2>&1)"; then
+    fail "--seed '$bad' was accepted: $out"
+  fi
+done
+if out="$("$fuzz" "${small[@]}" --seed 2>&1)"; then
+  fail "--seed with no value was accepted: $out"
+fi
+
+[ "$status" -eq 0 ] && echo "check-fuzz-seed: OK (3 seeds gave 3 different runs: $(steps "$default"), $(steps "$dec"), $(steps "$sha") steps; equal seeds gave equal runs; unreadable seeds were refused)"
+exit "$status"

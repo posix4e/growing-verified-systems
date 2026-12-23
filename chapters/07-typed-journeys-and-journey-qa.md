@@ -202,7 +202,7 @@ Users cancel Face ID prompts, phones lose their connection in elevators, and ser
         "'Last block' stays '110', 'Co-signer' reads 'Unreachable' and 'Status' reads 'Co-signer' 'unreachable'"
 ```
 
-`stopCosigner` kills the run's `vouch-cosigner` before Alice taps `"Approve with Face ID"`. Face ID succeeds on the device, the TCP connection to `127.0.0.1` fails, `VouchApp.perform` posts `Host.cosignerOffline`, and the screen reports `"Co-signer unreachable"` with the ledger exactly where it was: `250 of 300` lifetime and `3` approved spends. Because the journey runs on the Simulator, the checkpoint is a real screenshot of the fail-closed screen:
+`stopCosigner` kills the run's `vouch-cosigner` before Alice taps `"Approve with Face ID"`. On the Simulator, `VOUCH_SIM_E2E_AUTH=1` (honored only when the shell's `"build"` capability reports `#if DEBUG`) answers `auth` so the step proceeds; real Face ID runs on device. The TCP connection to `127.0.0.1` fails, `VouchApp.perform` posts `Host.cosignerOffline`, and the screen reports `"Co-signer unreachable"` with the ledger exactly where it was: `250 of 300` lifetime and `3` approved spends. Because the journey runs on the Simulator, the checkpoint is a real screenshot of the fail-closed screen:
 
 ![Real iOS Simulator checkpoint `07-offline-cosigner-fails-closed`: Alice Treasury after `stopCosigner` kills `vouch-cosigner`, showing `Approved spends` 3, `Co-signer` `Unreachable`, and `Status` `Co-signer unreachable`](../media/07-offline-cosigner-fails-closed.png)
 
@@ -240,7 +240,7 @@ Look first at `SPEC.md`. A passing run writes it next to `journeys.json`, and `s
 
 ## Alice runs a co-signed vault from her first spend to a lost co-signer
 
-Alice creates a 2-of-2 vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with a MAC-tagged co-signature from the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies.
+Alice creates a co-signed vault with per-spend, rolling-window and lifetime caps, approves spends behind Face ID with an HMAC-SHA256-tagged receipt verified against the live co-signer, meets each policy refusal, sees the rolling window free budget while the lifetime cap holds, and sees the app fail closed when the co-signer process dies.
 
 ### Steps
 
@@ -295,7 +295,7 @@ Put a branch-coverage or CRAP threshold in CI and Goodhart's law hits immediatel
 
 Running instrumentation in CI also carries a double-build tax. You have to stage a second copy of the package, build the Lean code and the Debug Simulator app from that copy, maintain a second cache key for the instrumented tree, and then run a post-build cleanliness check on every Release build just to prove instrumentation did not leak into what ships. Keeping coverage out of CI deletes all of that machinery so CI builds, tests, and ships one clean tree.
 
-Coverage, Cognitive CRAP, and declaration exploration belong on demand in [`leanplusplus/lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck): a LeanNative Mac Catalyst GUI for interactive human exploration, and a JSON CLI when you ask an agent to inspect hotspots locally. CI sticks to checks that cannot be satisfied by writing filler: kernel-checked proofs, `#assert_all_axioms` with `negative/check.sh`, `scripts/check-core`, differential fuzzing, real Simulator journeys with `SPEC.md` and strict `journey-qa`, and (for kernels and crypto) in-tree `lean-bincheck`.
+Coverage, Cognitive CRAP, and declaration exploration belong on demand in [`leanplusplus/lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck): a LeanNative Mac Catalyst GUI for interactive human exploration, and a JSON CLI when you ask an agent to inspect hotspots locally. Likewise, post-link binary-secrecy linting (`lean-bincheck`) stays a local developer tool rather than an automated CI job here. CI sticks to checks that cannot be satisfied by writing filler: kernel-checked proofs, `#assert_all_axioms` with `negative/check.sh`, `scripts/check-core`, fixed-seed and commit-seeded differential fuzzing, and real Simulator journeys with `SPEC.md` and strict `journey-qa`.
 
 ---
 

@@ -1,4 +1,5 @@
 import Vouch
+import VouchOracle
 import VouchApp.App
 
 /-! # Vouch.Test: Pretty tests that double as the living specification (`SPEC.md`) -/
@@ -56,6 +57,52 @@ def authAnswers (reply : Lean.Json) (expected : VouchApp.Host) : IO (Except Stri
   return do
     assertEq "capabilities asked" asked ["auth"]
     assertEq "host messages posted" posted [expected]
+
+/-- Check that `wrapEffectsForSimWhen true` respects `"build"`'s `debug` flag: Release (`false`)
+forwards `auth` to the real capability; Debug (`true`) answers with the simulator override. -/
+def simAuthRespectsBuild (isDebug : Bool) (authReply : Lean.Json) (expected : VouchApp.Host)
+    (expectAuthCapCalled : Bool) : IO (Except String Unit) := do
+  let asked ← IO.mkRef ([] : List String)
+  let posted ← IO.mkRef ([] : List VouchApp.Host)
+  let baseFx : LeanNative.Native.Effects VouchApp.Host :=
+    { post := fun h => posted.modify (· ++ [h])
+      cap := fun name _ k => do asked.modify (· ++ [name]); posted.modify (· ++ [k authReply])
+      ask := fun name _ => do
+        asked.modify (· ++ [name])
+        if name == "build" then
+          return Task.pure (Lean.Json.mkObj [("debug", isDebug)])
+        else
+          return Task.pure authReply }
+  let fx := VouchApp.wrapEffectsForSimWhen true baseFx
+  VouchApp.perform (.authenticate (req 50 10)) fx
+  let deadline := (← IO.monoMsNow) + 5000
+  while (← posted.get).isEmpty && (← IO.monoMsNow) < deadline do
+    IO.sleep 5
+  let askedCaps ← asked.get
+  let postedMsgs ← posted.get
+  return do
+    assertEq "host messages posted" postedMsgs [expected]
+    assertEq "real auth capability called" (askedCaps.contains "auth") expectAuthCapCalled
+
+/-- Repeat a byte `n` times into a `ByteArray`. -/
+def repeatByte (b : UInt8) (n : Nat) : ByteArray :=
+  ByteArray.mk (Array.replicate n b)
+
+/-- Verify both `VouchCore.hmacSha256` and `VouchOracle.oracleHmacSha256` match an RFC 4231 vector. -/
+def checkRfc4231 (label : String) (key msg : ByteArray) (expectedHex : String) : Except String Unit := do
+  let coreHex := VouchCore.bytesToHex (VouchCore.hmacSha256 key msg)
+  let oracleHex := VouchCore.bytesToHex (VouchOracle.oracleHmacSha256 key msg)
+  assertEq s!"{label} (VouchCore)" coreHex expectedHex
+  assertEq s!"{label} (VouchOracle)" oracleHex expectedHex
+
+/-- Send wire commands to the co-signer one after another, collecting every spend it answers
+with `approved`. -/
+def sendAll (st : VouchCore.CosignerState) (cmds : List VouchCore.WireReq) :
+    VouchCore.CosignerState × List Spend :=
+  cmds.foldl (init := (st, [])) fun (st, out) cmd =>
+    match cmd, VouchCore.handleReq st cmd with
+    | .approve r, (st', .approved _ _) => (st', out ++ [{ block := r.block, amount := r.amount }])
+    | _, (st', _) => (st', out)
 
 -- A function, not a constant: a constant is computed once when the module is initialized, so every pure rule
 -- below would have run before `main`, where LeanCov counts nothing (measured: 3 branches reached, not 37).
@@ -154,7 +201,127 @@ def sections (_ : Unit) : List Section :=
               (Lean.Json.mkObj [("ok", false), ("error", "Authentication failed."), ("name", "authenticationFailed"), ("code", Lean.toJson (-1 : Int))])
               .biometricFailed }
         , { description := "the effect runner turns a successful Face ID answer from the shell into biometricSucceeded"
-            run := authAnswers (Lean.Json.mkObj [("ok", true)]) .biometricSucceeded } ] } ]
+            run := authAnswers (Lean.Json.mkObj [("ok", true)]) .biometricSucceeded }
+        , { description := "VOUCH_SIM_E2E_AUTH is ignored on Release builds (build.debug = false) and forwards auth to the real shell"
+            run := simAuthRespectsBuild false
+              (Lean.Json.mkObj [("ok", false), ("error", "Canceled by user."), ("name", "userCancel")])
+              .biometricFailed true }
+        , { description := "VOUCH_SIM_E2E_AUTH answers auth on Debug simulator builds (build.debug = true)"
+            run := simAuthRespectsBuild true
+              (Lean.Json.mkObj [("ok", false), ("error", "Canceled by user."), ("name", "userCancel")])
+              .biometricSucceeded false }
+        , { description := "the app verifies the co-signer's HMAC-SHA256 approval tag and rejects a tampered tag"
+            check := do
+              let ready := VouchApp.update (.host (.vaultConfigured "Alice Vault" defaultLimits))
+                (VouchApp.update .createVault {})
+              let r := req 60 100 "bc1q-bob"
+              let awaiting := VouchApp.update (.host .biometricSucceeded)
+                (VouchApp.update .requestBiometricApproval
+                  (VouchApp.update (.setBlock "100")
+                    (VouchApp.update (.setAmount "60")
+                      (VouchApp.update (.setRecipient "bc1q-bob") ready))))
+              match step defaultLimits {} r with
+              | .refused why => throw s!"unexpected refusal: {repr why}"
+              | .approved nextLedger =>
+                let validTag := VouchCore.signApproval ready.macKey "Alice Vault" defaultLimits r nextLedger
+                let forged := VouchApp.update (.host (.cosignerApproved nextLedger (validTag + 1))) awaiting
+                assertEq "forged cosignerStatus" forged.cosignerStatus "MAC mismatch"
+                assertEq "forged status" forged.status "Security alert: co-signer MAC verification failed"
+                assertEq "forged approvedSpends" forged.approvedSpends.length 0
+                assertEq "forged lifetimeSpent" forged.localLedger.lifetimeSpent 0
+                let accepted := VouchApp.update (.host (.cosignerApproved nextLedger validTag)) awaiting
+                assertEq "accepted approvedSpends" accepted.approvedSpends.length 1
+                assertEq "accepted lifetimeSpent" accepted.localLedger.lifetimeSpent 60 }
+        , { description := "unparseable vault limits such as '1,000' are rejected instead of falling back to defaults"
+            check := do
+              let badDraft := VouchApp.update (.setMaxPerRequest "1,000") {}
+              assertEq "commands for bad limit" (VouchApp.cmds .createVault badDraft) []
+              let after := VouchApp.update .createVault badDraft
+              assertEq "phase stays idle" after.phase .idle
+              assertEq "status reports invalid limit" after.status "Invalid spending limit: enter whole numbers only" }
+        , { description := "unparseable spend inputs such as '1,000' are rejected instead of turning into zero"
+            check := do
+              let ready := VouchApp.update (.host (.vaultConfigured "Alice Vault" defaultLimits))
+                (VouchApp.update .createVault {})
+              let badSpend := VouchApp.update (.setAmount "1,000") ready
+              assertEq "commands for bad spend" (VouchApp.cmds .requestBiometricApproval badSpend) []
+              let after := VouchApp.update .requestBiometricApproval badSpend
+              assertEq "phase stays idle" after.phase .idle
+              assertEq "status reports invalid spend" after.status "Invalid spend input: enter whole numbers only" } ] }
+  , { title := "HMAC-SHA256 approval tags and canonical wire encoding"
+      intro := "Approval tags are real RFC 2104 HMAC-SHA256 digests over full non-truncated inputs, and LEB128 decoding rejects overlong encodings."
+      rules :=
+        [ { description := "matches RFC 4231 Test Case 1 (20-byte key 0x0b, 'Hi There') in both VouchCore and VouchOracle"
+            check := checkRfc4231 "RFC 4231 TC1" (repeatByte 0x0b 20) "Hi There".toUTF8
+              "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7" }
+        , { description := "matches RFC 4231 Test Case 2 ('Jefe', 'what do ya want for nothing?') in both VouchCore and VouchOracle"
+            check := checkRfc4231 "RFC 4231 TC2" "Jefe".toUTF8 "what do ya want for nothing?".toUTF8
+              "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843" }
+        , { description := "matches RFC 4231 Test Case 3 (20x0xaa key, 50x0xdd data) in both VouchCore and VouchOracle"
+            check := checkRfc4231 "RFC 4231 TC3" (repeatByte 0xaa 20) (repeatByte 0xdd 50)
+              "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe" }
+        , { description := "matches RFC 4231 Test Case 4 (0x01..0x19 key, 50x0xcd data) in both VouchCore and VouchOracle"
+            check := do
+              let key := ByteArray.mk ((List.range 25).map fun i => (i + 1).toUInt8).toArray
+              checkRfc4231 "RFC 4231 TC4" key (repeatByte 0xcd 50)
+                "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b" }
+        , { description := "matches RFC 4231 Test Case 6 (131-byte key > SHA-256 block size) in both VouchCore and VouchOracle"
+            check := checkRfc4231 "RFC 4231 TC6" (repeatByte 0xaa 131)
+              "Test Using Larger Than Block-Size Key - Hash Key First".toUTF8
+              "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54" }
+        , { description := "matches RFC 4231 Test Case 7 (131-byte key and >64-byte message) in both VouchCore and VouchOracle"
+            check := checkRfc4231 "RFC 4231 TC7" (repeatByte 0xaa 131)
+              "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.".toUTF8
+              "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2" }
+        , { description := "signApproval does not truncate amounts at 64 bits (5 vs 5 + 2^64 produce distinct tags)"
+            check := do
+              let big := (1 <<< 64) + 5
+              let limBig : Limits :=
+                { maxPerRequest := big, maxPerWindow := big, windowBlocks := 10, maxLifetime := big }
+              let rSmall := req 5 10 "alice"
+              let rBig := req big 10 "alice"
+              let lSmall := apply limBig {} rSmall
+              let lBig := apply limBig {} rBig
+              let tSmall := VouchCore.signApproval VouchCore.defaultMacKey "vault" limBig rSmall lSmall
+              let tBig := VouchCore.signApproval VouchCore.defaultMacKey "vault" limBig rBig lBig
+              Vouch.Test.assert (tSmall != tBig) "5 and 5 + 2^64 collided in signApproval"
+              let tOtherKey := VouchCore.signApproval "other-key".toUTF8.data.toList "vault" limBig rSmall lSmall
+              Vouch.Test.assert (tSmall != tOtherKey) "changing macKey did not change signApproval"
+              assertEq "formatted tag length (mac- + 64 hex)" (VouchCore.formatAuthTag tSmall).length 68 }
+        , { description := "canonical LEB128 rejects overlong encodings (0x80 0x00) in both VouchCore and VouchOracle"
+            check := do
+              assertEq "VouchCore decodeNat [0x80, 0x00]" (VouchCore.decodeNat [0x80, 0x00]) none
+              assertEq "VouchOracle takeVarNat #[0x80, 0x00]" (VouchOracle.takeVarNat #[0x80, 0x00] 0) none
+              let overlongApprove := ByteArray.mk #[4, 0x85, 0x00, 10, 0]
+              assertEq "VouchCore decodeReq overlong" (VouchCore.decodeReq overlongApprove) none
+              let (_, coreOut) := VouchCore.handleBytes {} overlongApprove
+              let (_, oracleOut) := VouchOracle.oracleHandleBytes {} overlongApprove
+              assertEq "VouchCore and VouchOracle agree on overlong LEB128" coreOut.data.toList oracleOut.data.toList } ] }
+  , { title := "Co-signer wire commands"
+      intro := "The caps hold over every command a connected client can send, `configure` included."
+      rules :=
+        [ { description := "refuses a spend past the lifetime cap even after the client sends configure again"
+            check := do
+              let lim : Limits :=
+                { maxPerRequest := 100, maxPerWindow := 100, windowBlocks := 10, maxLifetime := 100 }
+              let (st, spent) := sendAll {} [.configure "vault" lim, .approve (req 100 10)]
+              assertEq "spent up to the cap" spent [{ block := 10, amount := 100 }]
+              let (_, again) := sendAll st [.configure "vault" lim, .approve (req 100 10)]
+              assertEq "spends approved after the second configure" again [] }
+        , { description := "answers a second configure with an explicit refusal and keeps the first limits and the ledger"
+            check := do
+              let (st, _) := sendAll {} [.configure "vault" defaultLimits, .approve (req 60 100)]
+              let loose : Limits :=
+                { maxPerRequest := 1000000, maxPerWindow := 1000000, windowBlocks := 1, maxLifetime := 1000000 }
+              let (st', reply) := VouchCore.handleReq st (.configure "takeover" loose)
+              assertEq "reply" reply .alreadyConfigured
+              assertEq "state" st' st
+              assertEq "limits" st'.limits defaultLimits
+              assertEq "lifetimeSpent" st'.ledger.lifetimeSpent 60 }
+        , { description := "approves nothing before the first configure"
+            check := do
+              let (_, spent) := sendAll {} [.approve (req 10 1), .status, .approve (req 10 2)]
+              assertEq "approved spends" spent [] } ] } ]
 
 def runAll : IO (Nat × Nat × List String) := do
   let mut total := 0
@@ -163,7 +330,7 @@ def runAll : IO (Nat × Nat × List String) := do
   let mut lines : List String :=
     [ "# Vouch, as its tests say"
     , ""
-    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy` or `VouchApp`."
+    , "Generated directly from `vouch-test --spec`. Every bullet is a checked rule against `Vouch.Policy`, `VouchCore.Wire`, or `VouchApp`."
     , "" ]
   for sec in sections () do
     lines := lines ++ [s!"## {sec.title}", "", sec.intro, ""]

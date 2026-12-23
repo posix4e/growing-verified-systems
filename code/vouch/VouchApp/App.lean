@@ -51,7 +51,7 @@ private def awaitPromise (op : IO (IO.Promise (Except IO.Error α))) (timeoutMs 
   | some r => IO.ofExcept r
   | none => throw (IO.userError "co-signer socket promise dropped")
 
-private partial def recvReplyFrame (sock : TCP.Socket.Client) (buf : ByteArray) : IO ByteArray := do
+partial def recvReplyFrame (sock : TCP.Socket.Client) (buf : ByteArray) : IO ByteArray := do
   match unframePacket buf with
   | .error err => throw (IO.userError err)
   | .ok (some (frame, _)) => return frame
@@ -110,18 +110,38 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit :=
         fx.post .cosignerOffline
 -- #endregion app_perform
 
-/-- On an automated iOS Simulator with no enrolled face (`VOUCH_SIM_E2E_AUTH=1`), answer `auth`
-with the shell's simulator-without-passcode response while sending Keychain and TCP to the real host. -/
-def wrapEffectsForSim (fx : Effects Host) : IO (Effects Host) := do
-  if (← IO.getEnv "VOUCH_SIM_E2E_AUTH") == some "1" then
+/-- Whether the native shell reports a `#if DEBUG` build (`{"debug": true}`). -/
+def isDebugShell (fx : Effects Host) : IO Bool := do
+  let reply ← IO.wait (← fx.ask "build" (Json.mkObj []))
+  match reply.getObjValAs? Bool "debug" with
+  | .ok true => return true
+  | _ => return false
+
+/-- Wrap `fx` so that when `simAuthEnabled` is true AND the shell reports a Debug build
+(`"build"` answers `{"debug": true}`), `auth` answers as the Simulator without a passcode.
+Release builds (`{"debug": false}`) always forward `auth` to the real host capability. -/
+def wrapEffectsForSimWhen (simAuthEnabled : Bool) (fx : Effects Host) : Effects Host :=
+  if simAuthEnabled then
     let okAuth := Json.mkObj [("ok", Json.bool true), ("note", Json.str "simulator e2e")]
-    return { fx with
-      cap := fun name args k =>
-        if name == "auth" then fx.post (k okAuth) else fx.cap name args k
-      ask := fun name args =>
-        if name == "auth" then return Task.pure okAuth else fx.ask name args }
+    { fx with
+      cap := fun name args k => do
+        if name == "auth" then
+          if ← isDebugShell fx then fx.post (k okAuth) else fx.cap name args k
+        else
+          fx.cap name args k
+      ask := fun name args => do
+        if name == "auth" then
+          if ← isDebugShell fx then return Task.pure okAuth else fx.ask name args
+        else
+          fx.ask name args }
   else
-    return fx
+    fx
+
+/-- On an automated iOS Simulator with no enrolled face (`VOUCH_SIM_E2E_AUTH=1`), answer `auth`
+with the shell's simulator-without-passcode response, ONLY when the shell itself reports a Debug
+build (`"build"` answers `{"debug": true}`). Release builds always ignore the override. -/
+def wrapEffectsForSim (fx : Effects Host) : IO (Effects Host) := do
+  return wrapEffectsForSimWhen ((← IO.getEnv "VOUCH_SIM_E2E_AUTH") == some "1") fx
 
 def app : Native.App Model Msg Cmd Host :=
   { toCmdApp := cmdApp
